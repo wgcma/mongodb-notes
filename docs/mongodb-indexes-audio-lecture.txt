@@ -1,0 +1,758 @@
+                    MONGODB INDEXES: AUDIO LECTURE SCRIPT
+
+Welcome to MongoDB Indexes: A Complete Guide. I'm your instructor, and today
+we're going to demystify one of the most important concepts in database
+performance: indexes.
+
+By the end of this lecture, you'll understand what indexes are, how they work
+under the hood, and how to use them effectively in your MongoDB applications.
+
+Let's begin.
+
+PART 1: WHAT ARE INDEXES?
+
+Let me start with a story.
+
+Imagine you walk into a massive library. This library has ten million books.
+I turn to you and say: "Find me the book titled 'MongoDB for Beginners.'"
+
+You have two options.
+
+Option A: Start at shelf one, book one. Read the title. Not a match. Move to
+the next book. Read that title. Still not a match. Keep going. Book after
+book after book. You'd be there for weeks, maybe months, checking every single
+one of those ten million books.
+
+Option B: Walk over to the library's card catalog. Look up the letter M.
+Find "MongoDB for Beginners." The card tells you exactly where it is:
+Aisle 42, Shelf 7, Position 3. You walk straight there. Done. Two minutes.
+
+That, my friends, is the difference between querying without an index and
+querying with an index.
+
+Now, let's make this concrete with a database example.
+
+You have a users collection with ten million documents. You run a query:
+"Find the user with email john at example dot com."
+
+Without an index, MongoDB starts at document one. It checks if the email
+matches. No? Move to document two. Check again. No? Document three. And so on.
+In the worst case, MongoDB scans all ten million documents. This could take
+seconds, even minutes.
+
+With an index on the email field, MongoDB uses that index like a card catalog.
+It jumps directly to the document with that email. Milliseconds. Done.
+
+So here's the formal definition: An index is a specialized data structure that
+stores a small portion of your collection's data in an easy-to-traverse form.
+
+Think of it as a shortcut, a cheat sheet, a map that helps MongoDB find your
+data without reading everything.
+
+Now, I need to be honest with you. Indexes are not free. There's a trade-off.
+
+Indexes make reads faster. Much faster. But they slow down writes slightly.
+Why? Because every time you insert, update, or delete a document, MongoDB
+must also update all the indexes for that collection.
+
+Indexes also use disk space and memory. Sometimes significant amounts.
+
+So the golden rule is this: Index the fields you query frequently, but don't
+index everything. Be strategic. Be intentional.
+
+Alright, that's the what and the why. Now let's dive into the how.
+
+PART 2: B-TREES - THE ENGINE BEHIND INDEXES
+
+Now we get to the magic. How does MongoDB make indexes so fast?
+
+The answer is a data structure called a B-Tree. B-Tree stands for Balanced
+Tree. Not Binary Tree as many people think. Balanced Tree.
+
+Let me explain with a simple example.
+
+Imagine we have a small users collection with seven documents. Each user has
+an age field: twenty-five, thirty, twenty, thirty-five, twenty-eight,
+twenty-two, and forty.
+
+Without an index, if I ask for age equals thirty, MongoDB checks document one:
+age twenty-five. Nope. Document two: age thirty. Found it! That took two
+checks.
+
+But what if I ask for age equals forty? MongoDB checks document one: twenty-five.
+No. Document two: thirty. No. Document three: twenty. No. Four: thirty-five. No.
+Five: twenty-eight. No. Six: twenty-two. No. Finally, document seven: forty.
+Found it! Seven checks. That's a full collection scan.
+
+Now, let's create an index on age.
+
+MongoDB builds a B-Tree. Picture a tree structure in your mind. At the top, we
+have the root node containing the value thirty.
+
+Below that, we split into two branches. The left branch handles values less
+than thirty. The right branch handles values greater than thirty.
+
+On the left side, we have a node containing twenty-two and twenty-five.
+Below that node, we have leaves pointing to the actual documents: twenty,
+twenty-two, and twenty-five.
+
+On the right side, we have a node containing thirty-five and forty.
+Below that, leaves for twenty-eight, thirty-five, and forty.
+
+Now, when I search for age equals thirty-five, here's what happens:
+
+Step one: Start at the root. Is thirty-five less than or greater than thirty?
+Greater. Go right.
+
+Step two: Check the right node. Is thirty-five equal to thirty-five? Yes!
+Found it. The node points us directly to the document.
+
+Only two comparisons instead of seven. And here's the beautiful part: with
+millions of documents, it's still only logarithmic comparisons. For one
+million documents, about twenty comparisons. For ten million, about
+twenty-three comparisons.
+
+That's the power of the B-Tree.
+
+Let me explain why B-Trees are special.
+
+First, they're always balanced. Every path from the root to a leaf has the
+same length. This means search time is consistent and predictable.
+
+Second, the keys are stored in sorted order. This makes range queries
+incredibly fast. If you want all users aged twenty-five to thirty-five,
+MongoDB can traverse the tree once and collect all matching documents.
+
+Third, each node can hold multiple keys, not just one. This reduces the tree's
+height, which means fewer disk reads. And disk reads are expensive.
+
+Fourth, B-Trees are self-balancing. When you insert or delete documents,
+the tree reorganizes itself automatically. You never have to worry about
+maintaining it.
+
+Now you might ask: Why not use a hash table? Hash tables are O of one,
+instant lookups!
+
+Here's the problem: Hash tables are great for exact matches. Find email equals
+john at example dot com? Perfect.
+
+But what about range queries? Find all users where age is greater than
+twenty-five and less than thirty-five? Hash tables are useless for that.
+You'd have to check every single entry.
+
+B-Trees handle both. Exact matches: very fast, O of log n. Range queries:
+very fast, O of log n plus k, where k is the number of results. Sorting:
+natural, because the data is already sorted.
+
+That's why MongoDB uses B-Trees.
+
+Alright, let's pause here. You now understand what indexes are and how they
+work internally with B-Trees. Let's take a five-second mental break.
+
+<pause>
+
+Ready? Let's continue.
+
+PART 3: INDEX STORAGE AND COLLECTIONS
+
+Now let's talk about where indexes actually live.
+
+When you create an index in MongoDB, it's stored in a special index collection
+alongside your data collection.
+
+Think of it like this: You have your users collection. That's where your
+actual documents live. When you create an index on the email field, MongoDB
+creates a separate structure called users dot dollar sign email underscore one.
+
+That index is a file on disk containing the B-Tree we just discussed.
+
+Let me show you what's inside that index.
+
+The index stores two things: the indexed field value and a pointer to the
+document. So for an email index, you'd have entries like:
+
+alice at example dot com, pointer to document with ID one.
+bob at example dot com, pointer to document with ID two.
+charlie at example dot com, pointer to document with ID three.
+
+And so on.
+
+The index is sorted by the email field, which makes lookups fast.
+
+Now, indexes use two types of storage: disk and RAM.
+
+On disk, indexes are permanent files. The size depends on the field type,
+the number of documents, and the cardinality, which we'll discuss later.
+
+In RAM, MongoDB tries to keep frequently-used portions of indexes in memory.
+This is critical for performance. If your indexes fit in RAM, queries are
+lightning fast. If indexes don't fit in RAM, MongoDB has to read from disk,
+which is much slower.
+
+Here's a golden rule: Your working set, that's your active indexes plus active
+data, should fit in RAM.
+
+Let me give you an example of index size calculation.
+
+Say you have one million users. The email field averages thirty bytes per
+email address. MongoDB also stores an eight-byte pointer to the document.
+
+Index size equals thirty bytes plus eight bytes, times one million documents.
+That's thirty-eight million bytes, or about thirty-eight megabytes.
+
+Not bad. But if you have ten compound indexes on that collection, you could be
+looking at several hundred megabytes of index data. And if you have multiple
+collections, it adds up quickly.
+
+There's one index you get automatically: the underscore ID index.
+
+Every MongoDB collection has an index on the underscore ID field by default.
+This index is unique, meaning no two documents can have the same ID. You
+cannot drop this index. It's permanent.
+
+This ensures that lookups by ID are always fast, which is important because
+many operations internally reference documents by their ID.
+
+Alright, storage covered. Now let's move to the fun part: the different types
+of indexes.
+
+PART 4: TYPES OF INDEXES
+
+MongoDB offers many types of indexes. Let's go through the most important ones.
+
+--------------------------------------------------------------------------------
+SINGLE FIELD INDEX
+--------------------------------------------------------------------------------
+
+This is the simplest type. You create an index on one field.
+
+For example: create index on email, ascending order.
+
+The number one means ascending. You can also use negative one for descending.
+
+For single-field indexes, the direction doesn't matter much because MongoDB
+can traverse the index forward or backward.
+
+Use single-field indexes when you frequently query on that one field.
+
+--------------------------------------------------------------------------------
+COMPOUND INDEX
+--------------------------------------------------------------------------------
+
+A compound index is an index on multiple fields in a specific order.
+
+For example: create index on last name ascending, first name ascending.
+
+The order matters. A lot.
+
+This is where the ESR rule comes in. ESR stands for Equality, Sort, Range.
+
+When designing a compound index, put equality filters first, then sort fields,
+then range filters.
+
+Let me give you an example.
+
+You have a query: Find users with last name equals Smith, aged twenty-five to
+thirty-five, sorted by created date.
+
+Last name is an equality filter. Created date is a sort field. Age is a range
+filter.
+
+Following the ESR rule, your index should be: last name, created date, age.
+
+Why this order?
+
+Because after filtering by last name, the remaining data is localized and
+sorted by created date. MongoDB can efficiently apply the age range and return
+sorted results without additional work.
+
+If you put age first, the data would be scattered, and MongoDB would have to
+do extra sorting.
+
+There's another important concept: the prefix rule.
+
+A compound index on fields A, B, C can also support queries on just A, or
+A and B, but not just B, or just C, or B and C.
+
+Think of it like a phone book. It's sorted by last name, then first name.
+You can look up by last name. You can look up by last name and first name.
+But you can't efficiently look up just by first name.
+
+--------------------------------------------------------------------------------
+MULTIKEY INDEX
+--------------------------------------------------------------------------------
+
+Multikey indexes are created automatically when you index an array field.
+
+Imagine a document with a tags field containing: mongodb, databases, nosql.
+
+You create an index on tags.
+
+MongoDB creates one index entry for each array element.
+
+So you get three entries, all pointing to the same document: mongodb,
+databases, nosql.
+
+This makes array queries fast. You can find all documents with tag mongodb
+instantly.
+
+However, there's a limitation: You cannot have a compound index with multiple
+array fields. MongoDB doesn't allow indexing parallel arrays because it would
+explode the index size.
+
+--------------------------------------------------------------------------------
+PARTIAL INDEX
+--------------------------------------------------------------------------------
+
+Partial indexes only index documents that match a filter expression.
+
+Why would you want this?
+
+To save space and improve performance.
+
+Imagine you have ten million users, but only one hundred thousand are active.
+You mostly query active users.
+
+Instead of indexing all ten million users, create a partial index that only
+indexes active users.
+
+Your index shrinks from hundreds of megabytes to just a few megabytes. Faster
+builds, less disk space, less RAM usage.
+
+The catch: Your query must include the filter condition. If you search for an
+active user, it uses the index. If you search without specifying status, it
+does a collection scan.
+
+--------------------------------------------------------------------------------
+UNIQUE INDEX
+--------------------------------------------------------------------------------
+
+Unique indexes enforce uniqueness on a field or combination of fields.
+
+For example, create a unique index on email. Now, if someone tries to insert
+a duplicate email, MongoDB rejects it with a duplicate key error.
+
+You can also have unique compound indexes. The combination must be unique.
+
+One gotcha: null values. If you create a unique index on phone number, and
+two documents don't have a phone number, that's two nulls, which violates
+uniqueness.
+
+The solution is to combine unique with partial. Only enforce uniqueness when
+the field exists.
+
+--------------------------------------------------------------------------------
+TTL INDEX
+--------------------------------------------------------------------------------
+
+TTL stands for Time To Live. These indexes automatically delete documents
+after a specified time.
+
+For example, you have a sessions collection. You want to delete sessions
+twenty-four hours after they're created.
+
+Create a TTL index on created at with expire after seconds set to eighty-six
+thousand four hundred, which is twenty-four hours in seconds.
+
+MongoDB has a background thread that checks every sixty seconds and deletes
+expired documents.
+
+Important: The field must be a date object, not a string or timestamp number.
+And the deletion isn't instant. There can be a delay of up to sixty seconds.
+
+--------------------------------------------------------------------------------
+TEXT INDEX
+--------------------------------------------------------------------------------
+
+Text indexes enable full-text search on string fields.
+
+You create a text index on title and content fields. Now you can search for
+words or phrases across those fields.
+
+MongoDB supports searching for multiple words, exact phrases, and even
+excluding words with a minus sign.
+
+Text indexes also provide relevance scoring, so you can sort results by how
+well they match the search terms.
+
+Limitations: Only one text index per collection, and they're slower than
+regular indexes. Use them for search features, not for exact matches.
+
+--------------------------------------------------------------------------------
+GEOSPATIAL INDEX
+--------------------------------------------------------------------------------
+
+Geospatial indexes are for location-based queries.
+
+You create a two-d-sphere index on a location field containing longitude and
+latitude coordinates.
+
+Now you can query: Find all places within five kilometers of Times Square.
+Or: Find all places within this polygon area.
+
+MongoDB uses special geospatial algorithms to make these queries efficient.
+
+--------------------------------------------------------------------------------
+HASHED INDEX
+--------------------------------------------------------------------------------
+
+Hashed indexes store a hash of the field value instead of the actual value.
+
+Why? For even distribution across shards in a sharded cluster.
+
+The trade-off: You can't do range queries or sorting with hashed indexes.
+They're only for exact match lookups and sharding.
+
+Alright, those are the main index types. Let's move on to practical examples.
+
+<pause>
+
+PART 5: PRACTICAL EXAMPLES
+
+Let's apply what we've learned to real-world scenarios.
+
+--------------------------------------------------------------------------------
+EXAMPLE 1: E-COMMERCE PRODUCT SEARCH
+--------------------------------------------------------------------------------
+
+You have an e-commerce site with one million products.
+
+Common queries:
+
+Query one: Find product by SKU. This is a unique identifier lookup.
+Solution: Create a unique index on SKU.
+
+Query two: Browse products in the Electronics category, in stock only,
+sorted by price ascending.
+This query has two equality filters: category and in stock. And one sort field:
+price.
+Solution: Create a compound index on category, in stock, price. Following ESR
+rule: equalities first, then sort.
+
+Query three: Find products with a specific tag, like "laptop."
+Products have a tags array.
+Solution: Create an index on tags. It becomes a multikey index automatically.
+
+Query four: Recently added products from the last seven days.
+This is a range query on created at, sorted descending to show newest first.
+Solution: Create an index on created at, descending order.
+
+--------------------------------------------------------------------------------
+EXAMPLE 2: SOCIAL MEDIA FEED
+--------------------------------------------------------------------------------
+
+You have a Twitter-like application.
+
+Most common query: Get a user's posts, newest first, limited to twenty results.
+
+This query filters by user ID and is public, then sorts by timestamp descending.
+
+Solution: Create a compound index on user ID, is public, timestamp descending.
+
+Why this order? User ID and is public are equality filters. Timestamp is the
+sort field. ESR rule: equalities, then sort.
+
+Another query: Trending posts from the last twenty-four hours with high
+engagement.
+
+Filter by timestamp range and likes greater than one hundred, sorted by likes
+descending.
+
+Solution: Create an index on timestamp ascending, likes descending. Timestamp
+defines the window, likes determines the sort.
+
+--------------------------------------------------------------------------------
+EXAMPLE 3: USER AUTHENTICATION
+--------------------------------------------------------------------------------
+
+You have a user login system.
+
+Query: Find user by email.
+
+Solution: Create a unique index on email.
+
+But you can optimize further. If you only query active users, create a partial
+unique index that only indexes users with status equals active.
+
+This makes your index smaller and your queries faster.
+
+These examples show how to think about indexes in practice. Analyze your
+queries, identify the patterns, apply the ESR rule, and choose the right
+index type.
+
+Now let's talk about troubleshooting.
+
+<pause>
+
+PART 6: TROUBLESHOOTING
+
+Even with indexes, things can go wrong. Let's troubleshoot common problems.
+
+--------------------------------------------------------------------------------
+PROBLEM 1: QUERY IS SLOW
+--------------------------------------------------------------------------------
+
+Your query is taking seconds instead of milliseconds.
+
+First, check if an index is being used.
+
+Add dot explain with execution stats to your query. This shows you exactly
+what MongoDB did.
+
+Look for these red flags:
+
+Execution time greater than one hundred milliseconds. That's slow.
+Total docs examined in the millions. That's a collection scan.
+Total keys examined equals zero. No index was used.
+Stage equals COLLSCAN. That's a collection scan.
+
+If you see COLLSCAN, that's your problem. MongoDB is scanning every document.
+
+Solution: Create an index on the queried field.
+
+After creating the index, run explain again. Now you should see:
+
+Execution time under ten milliseconds.
+Total docs examined equals one or a small number.
+Total keys examined greater than zero.
+Stage equals IXSCAN. That's an index scan. Good.
+
+--------------------------------------------------------------------------------
+PROBLEM 2: INDEX EXISTS BUT NOT BEING USED
+--------------------------------------------------------------------------------
+
+You created an index, but MongoDB still does a collection scan.
+
+Common reasons:
+
+Reason one: Query doesn't match the index prefix.
+
+You have a compound index on last name, first name. But your query only filters
+by first name. That's not a prefix, so the index can't be used.
+
+Solution: Create a separate index on first name.
+
+Reason two: Using negation operators like not equal or not in.
+
+These often force collection scans because MongoDB has to check everything that
+doesn't match.
+
+Solution: Reverse the logic. Instead of status not equal active, use status in
+inactive, banned, deleted.
+
+Reason three: Data type mismatch.
+
+Your index is on a numeric field, but your query uses a string.
+
+Solution: Use the correct data type in your query.
+
+--------------------------------------------------------------------------------
+PROBLEM 3: TOO MANY INDEXES
+--------------------------------------------------------------------------------
+
+You have ten or fifteen indexes on a collection. Writes are slow.
+
+Why? Every write must update every index.
+
+Solution: Find and remove unused indexes.
+
+MongoDB four point four and later track index usage. Use the index stats
+aggregation to see which indexes are never used.
+
+If an index has zero accesses, it's safe to drop.
+
+Guideline: Keep three to five well-designed indexes per collection. More than
+ten is usually too many.
+
+--------------------------------------------------------------------------------
+PROBLEM 4: WRITES ARE SLOW AFTER ADDING INDEX
+--------------------------------------------------------------------------------
+
+You added an index, and suddenly inserts are slow.
+
+This is expected. Indexes trade write speed for read speed.
+
+If writes are critical, consider:
+
+Removing unnecessary indexes.
+Using partial indexes to reduce the number of documents indexed.
+Accepting the trade-off. If reads are more important, slower writes might be
+acceptable.
+
+--------------------------------------------------------------------------------
+PROBLEM 5: INDEX SIZE TOO LARGE
+--------------------------------------------------------------------------------
+
+One of your indexes is hundreds of megabytes or even gigabytes.
+
+Check index sizes with db dot collection dot stats dot index sizes.
+
+If an index is huge, consider:
+
+Using a partial index to reduce the number of indexed documents.
+Indexing fewer fields in a compound index.
+Checking if the index is really necessary.
+
+--------------------------------------------------------------------------------
+PROBLEM 6: CANNOT CREATE INDEX - OUT OF MEMORY
+--------------------------------------------------------------------------------
+
+You try to create an index, but MongoDB runs out of memory during the build.
+
+Why? Building an index requires sorting, which uses RAM.
+
+Solutions:
+
+Build the index in the background. It's slower but doesn't block other
+operations.
+
+Increase the sort memory limit in server parameters.
+
+Build the index on a secondary replica set member first, then promote it to
+primary.
+
+--------------------------------------------------------------------------------
+PROBLEM 7: LOW CARDINALITY FIELD
+--------------------------------------------------------------------------------
+
+Cardinality means the number of unique values.
+
+A gender field might have three values: male, female, other. That's low
+cardinality. Indexing it doesn't help much.
+
+An email field has millions of unique values. High cardinality. Perfect for
+indexing.
+
+Rule of thumb:
+
+High cardinality, more than one thousand unique values: Great for indexing.
+Low cardinality, fewer than one hundred unique values: Questionable.
+Very low cardinality, fewer than ten values: Probably not worth indexing.
+
+If you must index a low-cardinality field, combine it with a high-cardinality
+field in a compound index.
+
+Alright, that covers the major troubleshooting scenarios.
+
+<pause>
+
+PART 7: SUMMARY - THE GOLDEN RULES
+
+Let's wrap up with the golden rules of MongoDB indexing.
+
+Rule one: Index fields you query frequently. Especially equality and sort
+fields.
+
+Rule two: Use compound indexes wisely. Follow the ESR rule: Equality, Sort,
+Range. Remember the prefix rule.
+
+Rule three: Don't over-index. Each index slows down writes. Aim for three to
+five indexes per collection.
+
+Rule four: Use partial indexes to save space. Only index what you need.
+
+Rule five: Monitor query performance. Use explain regularly. Check index stats
+for unused indexes.
+
+Rule six: Consider cardinality. High-cardinality fields make better indexes.
+
+Rule seven: Use unique indexes for constraints. Email, username, SKU, and so on.
+
+Rule eight: Use TTL indexes for auto-cleanup. Sessions, logs, temporary data.
+
+Rule nine: Test before production. Build the index on test data first. Monitor
+the impact on writes.
+
+Rule ten: Your working set must fit in RAM. Indexes plus active data should
+fit in available memory.
+
+Follow these rules, and you'll have fast, efficient MongoDB queries.
+
+CONCLUSION
+
+Let's recap what we covered today.
+
+We started with what indexes are: specialized data structures that make queries
+fast by providing shortcuts to your data.
+
+We dove deep into B-Trees, the engine behind indexes, understanding how they
+achieve logarithmic search time and support both exact matches and range queries.
+
+We explored index storage, learning that indexes live on disk and in RAM, and
+that your working set should fit in memory for optimal performance.
+
+We covered nine types of indexes: single field, compound, multikey, partial,
+unique, TTL, text, geospatial, and hashed. Each has its use case.
+
+We worked through practical examples from e-commerce to social media,
+applying the ESR rule and the prefix rule.
+
+And finally, we troubleshot seven common problems you'll encounter in the real
+world.
+
+You now have a solid foundation in MongoDB indexing. But knowledge alone isn't
+enough. You need to practice.
+
+Here's your homework:
+
+Take one of your collections. Identify your most common queries. Create indexes
+for those queries. Use explain to verify they're being used. Monitor the impact
+on performance.
+
+Experiment. Break things. Learn from mistakes. That's how you truly master
+indexing.
+
+Thank you for listening. Go forth and index wisely.
+
+End of lecture.
+
+APPENDIX: COMMANDS REFERENCE
+
+For your reference, here are the key commands we discussed:
+
+To create a single field index:
+db dot collection dot createIndex, open brace, email colon one, close brace
+
+To create a compound index:
+db dot collection dot createIndex, open brace, lastName colon one,
+firstName colon one, close brace
+
+To create a unique index:
+db dot collection dot createIndex, open brace, email colon one, close brace,
+open brace, unique colon true, close brace
+
+To create a partial index:
+db dot collection dot createIndex, open brace, email colon one, close brace,
+open brace, partialFilterExpression colon open brace, status colon
+quote active quote, close brace, close brace
+
+To create a TTL index:
+db dot collection dot createIndex, open brace, createdAt colon one, close brace,
+open brace, expireAfterSeconds colon 86400, close brace
+
+To list all indexes:
+db dot collection dot getIndexes
+
+To explain query execution:
+db dot collection dot find, open brace, email colon quote alice at example
+dot com quote, close brace, dot explain, open paren, quote executionStats
+quote, close paren
+
+To check index usage statistics:
+db dot collection dot aggregate, open bracket, open brace, dollar sign
+indexStats colon open brace, close brace, close brace, close bracket
+
+To get collection statistics including index sizes:
+db dot collection dot stats
+
+To drop an index:
+db dot collection dot dropIndex, open paren, quote indexName quote, close paren
+
+To hide an index for testing:
+db dot collection dot hideIndex, open paren, quote indexName quote, close paren
+
+To unhide an index:
+db dot collection dot unhideIndex, open paren, quote indexName quote,
+close paren
+
+END OF AUDIO LECTURE SCRIPT

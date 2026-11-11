@@ -1,0 +1,481 @@
+MongoDB Atlas on AWS: Storage Architecture and EBS Deep Dive
+
+Welcome to our lecture on MongoDB Atlas storage architecture when running on Amazon Web Services. Today we're going to explore how MongoDB Atlas uses AWS infrastructure behind the scenes, dive deep into Elastic Block Store volumes, and understand how Atlas manages autoscaling and storage provisioning automatically.
+
+This is essential knowledge for anyone using MongoDB Atlas. By the end of this session, you'll understand what's happening under the hood, from instance types to volume provisioning to how Atlas handles the complexity of dynamic scaling for you.
+
+Let's begin.
+
+
+PART 1: MONGODB ATLAS ON AWS - THE ARCHITECTURE OVERVIEW
+
+Before we dive into storage specifics, let's establish what MongoDB Atlas actually is and how it uses AWS infrastructure.
+
+Atlas is MongoDB's fully managed database-as-a-service platform. You don't manage servers, storage, or infrastructure. You simply create a cluster through the Atlas UI or API, and MongoDB handles everything else: deployment, configuration, monitoring, scaling, backups, and upgrades.
+
+But here's what many people don't realize: Atlas runs on standard cloud infrastructure. When you deploy an Atlas cluster on AWS, MongoDB is using EC2 instances and EBS volumes behind the scenes. The same AWS building blocks you'd use for self-managed deployments.
+
+The difference is that MongoDB's engineering team has automated all the operational complexity. They've built sophisticated systems to manage these resources, apply best practices, handle failures, and optimize performance. You get the benefits without the operational burden.
+
+Let me paint the picture of what's actually running when you create an Atlas cluster.
+
+You select a cluster tier, let's say M30. This corresponds to specific EC2 instance types that Atlas will provision. For M30, Atlas uses r6i.xlarge instances on AWS. That's four vCPUs and thirty-two gigabytes of RAM per instance.
+
+You configure a three-node replica set, which is the default and recommended setup. Atlas launches three separate EC2 instances, one for each replica set member. These instances are distributed across availability zones for high availability.
+
+Each EC2 instance gets EBS volumes attached for storage. Atlas provisions these volumes based on your cluster tier and storage requirements. The volumes store your MongoDB data files, journal files, and indexes.
+
+From your perspective, you just see a connection string. You don't see the EC2 instances. You don't manage the EBS volumes. But they're there, running in AWS, managed by Atlas.
+
+Now here's the key insight: Atlas applies MongoDB's best practices automatically. The instance types are chosen for optimal MongoDB performance. The EBS volumes are configured with appropriate IOPS. The file systems are formatted and tuned. Replica set members are placed for availability. All without you doing anything.
+
+Let me give you the cluster tier to instance type mapping for AWS:
+
+M10 tier uses r6i.large instances. Two vCPUs, sixteen gigabytes RAM.
+M20 uses r6i.xlarge. Four vCPUs, thirty-two gigabytes RAM.
+M30 uses r6i.xlarge. Four vCPUs, thirty-two gigabytes RAM.
+M40 uses r6i.2xlarge. Eight vCPUs, sixty-four gigabytes RAM.
+M50 uses r6i.4xlarge. Sixteen vCPUs, one hundred twenty-eight gigabytes RAM.
+M60 uses r6i.8xlarge. Thirty-two vCPUs, two hundred fifty-six gigabytes RAM.
+
+And it goes up from there. M80, M140, M200, using progressively larger instance types.
+
+Notice they're all R6i instances. Memory-optimized. Because MongoDB performance depends heavily on having enough RAM to cache your working set.
+
+Atlas also offers different architectures. There's the traditional M-series we just discussed. There's also Serverless, where you don't even think about cluster tiers. And there's Atlas Flex for low-cost, intermittent workloads.
+
+But today we're focusing on the standard M-series clusters and how they use EC2 and EBS.
+
+Each Atlas cluster member runs a standard mongod process, just like you'd run yourself. The difference is in how it's managed. Atlas has automation agents running on each instance. These agents handle configuration changes, monitor health, coordinate upgrades, and communicate with Atlas's control plane.
+
+The control plane is MongoDB's backend infrastructure that orchestrates everything. When you click "scale cluster" in the Atlas UI, the control plane receives that request, determines what changes are needed, and instructs the automation agents to execute them.
+
+This architecture allows Atlas to provide a simple user experience while handling complex operations behind the scenes.
+
+Now let's dive into how Atlas uses EBS volumes.
+
+
+PART 2: EBS VOLUMES IN ATLAS - HOW ATLAS MANAGES STORAGE
+
+EBS stands for Elastic Block Store. It's AWS's persistent block storage service. Every Atlas cluster on AWS uses EBS volumes to store MongoDB data.
+
+Let me explain what Atlas does with EBS that you'd have to do manually in a self-managed deployment.
+
+When you create an Atlas cluster, you specify a storage size. Let's say you choose one hundred gigabytes. Atlas provisions EBS volumes of at least that size for each replica set member.
+
+Atlas automatically selects the appropriate EBS volume type based on your cluster tier.
+
+For M10 and M20 clusters, Atlas uses GP3 volumes. These are General Purpose SSD volumes. They provide three thousand IOPS baseline, which is sufficient for smaller workloads.
+
+For M30 and above, Atlas also uses GP3 but provisions additional IOPS based on the cluster tier. An M30 might get six thousand IOPS. An M50 might get twelve thousand IOPS. Atlas calculates the optimal IOPS for each tier.
+
+For very high-performance workloads, you can configure Atlas to use Provisioned IOPS volumes, which are IO2 on AWS. This gives you up to sixty-four thousand IOPS per volume.
+
+Here's the important part: Atlas handles all the IOPS provisioning for you. You don't calculate IOPS per gigabyte. You don't worry about burst balance on GP3 volumes. Atlas monitors performance metrics and adjusts IOPS automatically if needed.
+
+Let me describe what happens when you create a new M40 cluster with five hundred gigabytes of storage.
+
+Atlas provisions three r6i.2xlarge EC2 instances across three availability zones. For each instance, Atlas creates a GP3 EBS volume of five hundred gigabytes with, let's say, nine thousand provisioned IOPS based on Atlas's internal calculations for M40 performance.
+
+Atlas formats each volume with XFS file system. XFS is MongoDB's recommended file system for Linux. It's robust, handles large files well, and performs efficiently with MongoDB's I/O patterns.
+
+Atlas mounts each volume at the MongoDB data directory, typically /data/db. The mount options are optimized: noatime to reduce unnecessary writes, and other XFS-specific tuning parameters.
+
+Atlas configures the mongod process on each instance to use this data directory. MongoDB starts writing data, journal, and indexes to the EBS volume.
+
+All of this happens automatically. You don't SSH into instances. You don't run mkfs commands. You don't edit fstab. Atlas does it.
+
+Now, what about volume encryption?
+
+Atlas enables EBS encryption by default for all clusters. Every byte written to disk is encrypted using AWS's encryption service. The encryption keys are managed by AWS KMS, Key Management Service.
+
+You can choose to use AWS-managed keys or bring your own KMS key for additional control. But encryption is always on. There's no option to disable it. This ensures your data is protected at rest.
+
+Let's talk about storage autoscaling, one of Atlas's powerful features.
+
+When you enable storage autoscaling, Atlas monitors your disk usage. As your data grows and approaches the volume capacity, Atlas automatically increases the EBS volume size.
+
+How does this work under the hood?
+
+EBS volumes can be resized while attached to a running instance. AWS calls this Elastic Volumes. You can increase the size of a volume, and after a short period, the additional space is available.
+
+Atlas monitors disk utilization every few minutes. When utilization crosses a threshold, let's say ninety percent, Atlas triggers a volume resize operation.
+
+Atlas increases the volume size. The exact increment depends on your current size. For smaller volumes, it might add fifty percent. For larger volumes, it might add a fixed amount like one hundred gigabytes.
+
+After the volume is resized, Atlas extends the file system to use the new space. On XFS, this is done with the xfs_growfs command. The file system expands to fill the volume.
+
+All of this happens online, with no downtime. Your MongoDB cluster continues serving queries while the volume is being resized and the file system expanded.
+
+From your perspective, you just see the storage size increase in the Atlas UI. You don't manage the process. You don't even notice it happening unless you're watching closely.
+
+This is a massive operational advantage over self-managed deployments, where you'd have to monitor disk space, manually resize volumes, extend file systems, and risk downtime if you make a mistake.
+
+Let's discuss IOPS autoscaling, which is related.
+
+On GP3 volumes, IOPS are provisioned separately from storage size. As your workload grows and requires more I/O, you might need additional IOPS.
+
+Atlas monitors I/O performance metrics: average IOPS, peak IOPS, I/O wait times, throttling events. If Atlas detects that your workload is consistently hitting the IOPS limit, it can automatically increase provisioned IOPS.
+
+This happens transparently. You might notice that queries get faster, but you don't see the IOPS increase unless you check the Atlas metrics or AWS billing.
+
+The automation extends to snapshots and backups.
+
+Atlas takes continuous backups of your data using a combination of EBS snapshots and oplog tailing. Let me explain how this works.
+
+Periodically, Atlas takes an EBS snapshot of each replica set member's data volume. This snapshot is stored in S3 and serves as a base backup.
+
+Between snapshots, Atlas tails the oplog, the MongoDB operation log. The oplog records every write operation. By capturing the oplog, Atlas can replay operations to restore to any point in time between snapshots.
+
+This gives you point-in-time recovery with a recovery point objective, RPO, as low as one second for some cluster tiers.
+
+The snapshot process is coordinated across all replica set members to ensure consistency. Atlas uses MongoDB's built-in snapshot capabilities to ensure the data captured is in a consistent state.
+
+You don't manage snapshot schedules. You don't worry about snapshot retention. Atlas handles it based on your configured retention policy: seven days, thirty days, ninety days, or custom.
+
+Now let's talk about what happens during a failure.
+
+Scenario: An EBS volume fails.
+
+EBS volumes have a failure rate. AWS publishes an annual failure rate, AFR, of about zero point one to zero point two percent for GP3 volumes. With thousands of Atlas clusters, volume failures happen.
+
+When a volume fails, the affected mongod process can't read or write data. It becomes unresponsive. The replica set detects this and holds an election. A secondary becomes the new primary.
+
+Atlas's automation detects the failure within seconds. It launches a new EC2 instance, creates a new EBS volume, and restores data from the most recent snapshot. Then it replays oplog entries to bring the member up to date.
+
+This process is called automatic healing. It happens without human intervention. The failed member is replaced and rejoins the replica set, usually within minutes.
+
+From your application's perspective, there might be a brief period of read-only mode or slightly elevated latency during the election, but the cluster remains available.
+
+Scenario: An entire availability zone goes down.
+
+Atlas deploys replica sets across three availability zones by default. If one AZ fails, two members remain available. The replica set elects a new primary from the surviving members and continues operating.
+
+Atlas monitors the situation. If the AZ remains down, Atlas might automatically reconfigure the replica set to add a new member in a different AZ, maintaining three-member redundancy.
+
+When the failed AZ comes back online, Atlas coordinates the recovery, ensuring the member syncs up properly before fully participating in the replica set again.
+
+All of this is automated. You see alerts in the Atlas UI, but you don't need to take action. Atlas handles it.
+
+Let's discuss performance optimization that Atlas applies.
+
+Atlas configures EBS volumes as EBS-optimized, which means dedicated bandwidth for EBS traffic. This prevents network congestion from affecting disk I/O.
+
+Atlas uses the latest EC2 instance types with NVMe-based EBS attachment. NVMe provides lower latency and higher throughput compared to older attachment methods.
+
+Atlas tunes the Linux kernel parameters on each instance for MongoDB workloads. Things like readahead values, I/O scheduler settings, and network buffer sizes are optimized.
+
+Atlas disables transparent huge pages, a Linux memory management feature that can cause performance issues with MongoDB.
+
+All of this tuning is applied automatically when instances are launched. MongoDB's engineers have tested and validated these configurations across thousands of clusters.
+
+Now let's explore how Atlas uses EBS in different deployment scenarios.
+
+
+PART 3: ATLAS CLUSTER TYPES AND THEIR STORAGE CONFIGURATIONS
+
+Atlas offers several cluster types, each with different storage characteristics. Let's examine each one.
+
+First, standard replica set clusters. These are the M10 through M700 tiers we've been discussing. Each member has its own EBS volume. Data is replicated across members via MongoDB's native replication.
+
+The storage is independent per member. Each volume stores a complete copy of the data. If you have one terabyte of data and a three-member replica set, you're using three terabytes of EBS storage total.
+
+Atlas automatically maintains these replicas. When you write data, it's replicated to all members. If a member falls behind in replication, Atlas monitors the lag and alerts if it exceeds thresholds.
+
+Second, sharded clusters. When your data exceeds the capacity of a single replica set, you shard.
+
+A sharded cluster consists of multiple shards, each a replica set, plus config servers and mongos routers. Each shard has its own set of EBS volumes.
+
+If you have a sharded cluster with three shards, each shard a three-member replica set, you have nine EC2 instances total for the shards, plus config servers. Each instance has EBS volumes.
+
+Atlas manages the complexity of coordinating storage across all these components. The balancer migrates chunks between shards. Atlas ensures each shard has adequate storage and IOPS for its portion of the data.
+
+When you add a new shard, Atlas provisions new instances and volumes, initializes them, and adds them to the cluster. The balancer then starts migrating data to the new shard to rebalance.
+
+Third, Atlas Serverless. This is a different architecture entirely.
+
+With Serverless, you don't choose cluster tiers. You don't think about instances or volumes. Atlas uses a shared infrastructure pool.
+
+Under the hood, Serverless still uses EC2 and EBS, but it's abstracted completely. Multiple tenants might share compute and storage resources, with isolation provided at the database level.
+
+Storage is metered based on actual usage, not provisioned capacity. You pay for what you store, not for pre-allocated volume sizes.
+
+Serverless is ideal for intermittent or unpredictable workloads where traditional cluster sizing doesn't make sense.
+
+Fourth, Atlas Data Lake. This is for querying data in S3 using MongoDB Query Language.
+
+Data Lake doesn't use EBS volumes because the data lives in S3, not in MongoDB. But it's worth mentioning as part of Atlas's storage offerings.
+
+You can query historical data, analytics datasets, or archived collections that would be too expensive to keep in live MongoDB clusters on EBS.
+
+Let's return to standard clusters and discuss storage scaling strategies.
+
+When your data grows, you have options. The first is vertical scaling: increase the cluster tier.
+
+You move from M30 to M40. Atlas provisions larger EC2 instances with more RAM and CPU. It also increases EBS IOPS to match the new tier's performance profile.
+
+This scaling happens with minimal downtime. Atlas performs a rolling upgrade, one member at a time. It steps down the primary, upgrades secondaries, then upgrades the primary. Applications experience brief connection resets but remain available.
+
+The second option is horizontal scaling via sharding.
+
+You convert a replica set to a sharded cluster. Atlas handles the conversion process. It sets up config servers, mongos routers, and converts your existing replica set to the first shard.
+
+Then you add additional shards. Each shard has its own EBS volumes. Data is distributed across shards based on the shard key.
+
+This allows you to scale beyond the capacity of a single server, even the largest instance types.
+
+Let me give you a real-world example.
+
+You start with an M30 cluster, one hundred gigabytes of data. As your application grows, you reach five hundred gigabytes. Still fits on M30 with storage autoscaling.
+
+Then you grow to two terabytes. M30 instance RAM is insufficient to cache your working set. Queries slow down. You upgrade to M50. Atlas migrates to larger instances with one hundred twenty-eight gigabytes RAM. Performance improves.
+
+You continue growing. Five terabytes. Ten terabytes. Even the largest single-server instance can't handle it efficiently. You enable sharding. Atlas sets up a sharded cluster with four shards. Each shard holds about two point five terabytes.
+
+Your data is distributed. Each shard operates independently with its own EBS volumes. Query performance remains good because each shard's working set fits in its instance's RAM.
+
+Throughout this growth, Atlas managed all the storage provisioning, volume resizing, instance scaling, and shard addition. You focused on your application, not infrastructure.
+
+Now let's discuss a critical topic: how Atlas handles autoscaling.
+
+
+PART 4: AUTOSCALING IN ATLAS - AUTOMATED STORAGE AND COMPUTE MANAGEMENT
+
+Autoscaling is where Atlas truly shines. Let me explain how Atlas automates what would be complex manual processes in self-managed deployments.
+
+There are three types of autoscaling in Atlas: storage autoscaling, cluster tier autoscaling, and read replica autoscaling.
+
+Let's start with storage autoscaling, which we touched on earlier.
+
+You enable storage autoscaling when creating a cluster. You set a maximum storage size to prevent runaway costs. Let's say you set a two terabyte maximum.
+
+Atlas monitors disk usage every few minutes. When usage crosses ninety percent, Atlas automatically increases the EBS volume size.
+
+Here's what happens behind the scenes:
+
+Atlas determines the new volume size based on current usage and growth trends. If you're at ninety percent of one hundred gigabytes, Atlas might increase to one hundred fifty gigabytes.
+
+Atlas calls the AWS API to resize each EBS volume. For a three-member replica set, that's three volume resize operations.
+
+AWS performs the resize. This is an online operation. The instance stays running. The volume stays attached. After a few minutes, the additional capacity is available.
+
+Atlas then extends the XFS file system on each volume to use the new space. Again, this is online. No downtime.
+
+Atlas updates its internal metadata to reflect the new storage size. You see the change in the Atlas UI.
+
+This entire process takes five to ten minutes. Your application continues running. There's no downtime, no manual intervention.
+
+If disk usage continues to grow, Atlas repeats the process. The volume expands again. This continues until you hit your configured maximum.
+
+If you hit the maximum and disk continues to fill, Atlas alerts you. You can increase the maximum or upgrade to a larger cluster tier with more efficient data compression and better resource utilization.
+
+Now let's discuss cluster tier autoscaling.
+
+This is a newer feature. You enable it and set policies: scale up when CPU exceeds a threshold, scale down when CPU stays below a threshold for a duration.
+
+Let's say your policy is: scale up when CPU exceeds seventy-five percent for one hour, scale down when CPU is below fifty percent for six hours.
+
+Atlas monitors CPU utilization continuously. When the scale-up condition is met, Atlas automatically upgrades your cluster tier.
+
+Here's what happens:
+
+Atlas determines the next tier. If you're on M30, it upgrades to M40. If you're on M40, it upgrades to M50.
+
+Atlas provisions new EC2 instances of the larger type. For M50, that's r6i.4xlarge instances with more CPU and RAM.
+
+Atlas performs a rolling upgrade. It launches new instances with the larger type, syncs data to them, and gradually replaces the old instances.
+
+The primary is upgraded last to minimize downtime. When the primary is replaced, there's a brief election, typically ten to thirty seconds of read-only mode for your application.
+
+After the upgrade, your cluster is running on the larger tier with more resources. If the workload was CPU-bound, performance improves.
+
+If CPU usage later drops and stays below fifty percent for six hours, Atlas considers scaling down. It reverses the process, moving to a smaller tier to reduce costs.
+
+This autoscaling is conservative by design. Atlas doesn't want to scale up and down rapidly in response to temporary spikes. The duration thresholds ensure scaling happens only for sustained changes in workload.
+
+The third type is read replica autoscaling.
+
+This is for clusters with Analytics Nodes or read-only replicas. You can configure these to scale based on read traffic.
+
+When read load increases, Atlas automatically adds read replicas. When load decreases, it removes them.
+
+Each read replica is a full secondary with its own EBS volume. Adding a replica means provisioning a new instance, creating an EBS volume, restoring from a snapshot, and syncing the replica.
+
+Atlas handles all of this automatically. The read replica joins the replica set, starts accepting read traffic, and distributes the load.
+
+Now let's discuss the EBS implications of autoscaling.
+
+When Atlas scales up cluster tier, it doesn't just swap instances. It often adjusts EBS configurations too.
+
+A larger cluster tier might get higher provisioned IOPS. Atlas updates the EBS volumes to increase IOPS, ensuring the storage can keep up with the more powerful compute resources.
+
+For storage autoscaling, the volume size increase affects cost. Larger volumes cost more. But Atlas optimizes by only increasing when necessary and by the minimum amount needed.
+
+For read replica autoscaling, each new replica adds a full EBS volume. If you have one terabyte of data and add a read replica, that's another terabyte of EBS storage. Atlas restores from a snapshot to speed up the process.
+
+Let me give you a real-world autoscaling scenario.
+
+You run an e-commerce application on Atlas. During normal business hours, your M40 cluster handles the load comfortably. CPU usage averages forty percent.
+
+During Black Friday, traffic spikes. CPU usage jumps to eighty-five percent. Sustained. Queries slow down. Users notice.
+
+Atlas detects this. After one hour of CPU above seventy-five percent, Atlas triggers autoscaling. It upgrades to M50.
+
+New r6i.4xlarge instances are provisioned. They have sixteen vCPUs and one hundred twenty-eight gigabytes RAM, double the resources of M40. Atlas performs the rolling upgrade.
+
+Within thirty minutes, your cluster is running on M50. CPU usage drops to forty-five percent because you have more cores. Query latency returns to normal. Users are happy.
+
+The traffic spike continues for three days. CPU stays around fifty percent. Atlas doesn't scale down because the threshold is fifty percent for six hours, and you're hovering right at that line.
+
+After Black Friday, traffic returns to normal. CPU drops to thirty percent. It stays there for a week.
+
+Atlas waits six hours of CPU below fifty percent, then triggers scale-down. It moves you back to M40.
+
+This saves you money. M50 costs more than M40. You only paid for the larger tier during the peak period when you needed it.
+
+All of this happened automatically. You didn't provision instances. You didn't resize volumes. You didn't calculate IOPS. Atlas did it.
+
+Now let's talk about the challenges Atlas solves that you'd face in self-managed deployments.
+
+Challenge one: Coordinating volume and instance changes across a replica set.
+
+In self-managed, you'd have to resize volumes on all three members, ensuring consistency. You'd have to avoid split-brain scenarios. You'd have to handle elections if a primary fails during the process.
+
+Atlas coordinates this automatically. It knows the replica set topology. It performs changes in the right order. It monitors replication lag and health throughout.
+
+Challenge two: Snapshot-based scaling for new members.
+
+When adding a read replica, Atlas restores from an EBS snapshot to give the new member a head start. It then syncs the remaining data using the oplog.
+
+In self-managed, you'd have to script this: take a snapshot, create a volume from the snapshot, attach it, configure the instance, start mongod, add to replica set. Many steps, many opportunities for errors.
+
+Atlas does this in a single API call. You click "add read replica," and Atlas orchestrates the entire process.
+
+Challenge three: Handling EBS limits and quotas.
+
+AWS has limits on EBS volumes per account, IOPS per region, and throughput per instance. In self-managed, you might hit these limits unexpectedly.
+
+Atlas monitors its own resource usage across all tenants. It has relationships with AWS to manage large-scale deployments. It knows the limits and works within them.
+
+If you're approaching a limit, Atlas either uses different configurations or alerts MongoDB's operations team to request limit increases from AWS.
+
+Challenge four: Cost optimization.
+
+Atlas continuously optimizes for cost. It uses GP3 instead of more expensive IO2 when possible. It right-sizes IOPS based on actual workload. It scales down when usage decreases.
+
+In self-managed, cost optimization requires constant vigilance. You might over-provision to be safe, wasting money. Or under-provision and suffer performance issues.
+
+Atlas strikes the balance automatically.
+
+Let me describe Atlas's approach to EBS volume lifecycle management.
+
+When you delete a cluster, Atlas doesn't immediately delete the EBS volumes. It takes final snapshots first, in case you need to restore later.
+
+After a retention period, typically seven days, Atlas deletes the volumes if you haven't restored them.
+
+This prevents accidental data loss. Even if you delete a cluster by mistake, you can restore from the final snapshot within the retention window.
+
+For clusters you pause, Atlas keeps the volumes but stops the instances. You're not paying for compute, but you do pay for EBS storage. When you resume, Atlas reattaches the volumes and starts the instances. Your data is intact.
+
+All of this lifecycle management is handled automatically. You don't think about it unless you need to restore a deleted cluster.
+
+Alright, we've covered how Atlas manages autoscaling. Now let's summarize with best practices.
+
+
+PART 5: ATLAS BEST PRACTICES AND SUMMARY
+
+Let's recap what we've learned and discuss best practices for using Atlas on AWS.
+
+Atlas runs on standard AWS infrastructure: EC2 instances and EBS volumes. But MongoDB abstracts the complexity, providing a fully managed experience.
+
+Your cluster tier determines the instance type. M10 through M700 use progressively larger memory-optimized instances. Each tier has pre-configured IOPS and optimized settings.
+
+Storage uses EBS volumes, primarily GP3 for most tiers. Volumes are encrypted by default, sized based on your requirements, and provisioned with appropriate IOPS.
+
+Atlas handles all operational tasks: provisioning, monitoring, scaling, backups, failure recovery. You focus on your application and data model.
+
+Autoscaling is a key Atlas capability. Storage autoscaling grows volumes as data increases. Cluster tier autoscaling adjusts compute resources based on workload. Read replica autoscaling adds capacity for read-heavy workloads.
+
+All scaling happens online with minimal to no downtime. Atlas coordinates changes across replica set members, ensuring consistency and availability.
+
+Now, best practices for using Atlas on AWS:
+
+Best practice one: Enable storage autoscaling. Don't manually manage storage growth. Let Atlas handle it. Set a reasonable maximum to control costs.
+
+Best practice two: Consider cluster tier autoscaling for variable workloads. If your load fluctuates predictably, autoscaling saves money by scaling down during low periods.
+
+Best practice three: Choose the right cluster tier for your workload. Ensure your working set fits in RAM. Use Atlas's monitoring to understand your working set size.
+
+Best practice four: Use the Atlas Performance Advisor. It analyzes your queries and recommends indexes. Good indexes reduce disk I/O, making better use of your EBS volumes.
+
+Best practice five: Enable continuous backups. Atlas's point-in-time recovery uses snapshots and oplog. It's essential for production workloads.
+
+Best practice six: Monitor disk I/O metrics in Atlas. If you see high I/O wait times or throughput throttling, consider upgrading to a tier with higher IOPS or using Provisioned IOPS.
+
+Best practice seven: Place clusters in the same AWS region as your application. This minimizes network latency and data transfer costs. EBS I/O is local within an AZ, but application-to-cluster traffic crosses the network.
+
+Best practice eight: Use multi-region clusters for global applications. Atlas can deploy clusters across multiple AWS regions, each with local EBS storage. This reduces latency for geographically distributed users.
+
+Best practice nine: Test failure scenarios. Atlas handles failures automatically, but test your application's behavior. Simulate an AZ failure or primary election and ensure your app reconnects gracefully.
+
+Best practice ten: Use Atlas tags for cost allocation. Tag clusters by environment, team, or application. This helps track EBS and EC2 costs in AWS billing.
+
+Best practice eleven: Leverage Atlas Data Federation for cold data. Don't keep historical or infrequently accessed data in EBS-backed clusters. Move it to S3 and query via Data Lake. Much cheaper.
+
+Best practice twelve: Understand the cost model. You pay for instance hours, EBS storage, IOPS, and data transfer. Use Atlas's cost optimization tools to identify opportunities to reduce spending.
+
+Let me address a common question: Atlas versus self-managed on EC2.
+
+Self-managed gives you control. You choose instance types, configure EBS volumes, tune every parameter. You have flexibility.
+
+But you also have responsibility. You handle monitoring, scaling, backups, upgrades, failure recovery. It's a significant operational burden.
+
+Atlas removes that burden. MongoDB's team manages the infrastructure using best practices honed across tens of thousands of clusters. You get reliability, performance, and features without the operational overhead.
+
+For most organizations, Atlas is the better choice. The time you save on operations far exceeds the premium you pay for the managed service.
+
+Self-managed makes sense only if you have very specific requirements that Atlas doesn't meet, or if you have an expert MongoDB operations team and want full control.
+
+Let me share some insights into Atlas's internal architecture.
+
+MongoDB has built a sophisticated control plane for Atlas. This control plane manages all customer clusters, orchestrating instance launches, volume provisioning, configuration changes, and scaling operations.
+
+The control plane uses AWS APIs extensively. When you click "create cluster," the control plane calls EC2 APIs to launch instances, EBS APIs to create volumes, VPC APIs to configure networking.
+
+The automation agents running on each cluster instance communicate with the control plane via secure, authenticated connections. They report health, metrics, and logs. They receive commands to perform operations.
+
+This architecture allows MongoDB to operate Atlas at massive scale. Thousands of clusters, tens of thousands of instances, petabytes of EBS storage.
+
+The control plane applies sophisticated algorithms for placement decisions. When launching instances, it considers availability zone balance, capacity constraints, and anti-affinity rules to ensure your replica set members are distributed for maximum availability.
+
+For storage, the control plane monitors usage trends and predicts when volumes will fill. It proactively scales before you run out of space.
+
+All of this is invisible to you as an Atlas user. You see a simple interface to create, configure, and manage clusters. Behind that interface is a complex, robust system built on AWS infrastructure.
+
+Let's discuss the future of Atlas storage.
+
+MongoDB continues to innovate. Newer features like Atlas Serverless use different storage architectures, separating compute from storage more aggressively.
+
+There's ongoing work to optimize EBS usage, reduce costs, and improve performance. MongoDB experiments with different volume types, IOPS configurations, and instance combinations to find optimal setups.
+
+As AWS introduces new instance types and storage options, MongoDB evaluates them and integrates the best ones into Atlas.
+
+The goal is always the same: provide the best database experience while abstracting the infrastructure complexity.
+
+Final thoughts.
+
+Understanding that Atlas runs on EC2 and EBS helps you make informed decisions. You understand the performance characteristics, the cost model, and the trade-offs.
+
+You appreciate what Atlas does for you: the automation, the operational expertise, the reliability.
+
+When you choose instance tiers, you know what's behind them. When you enable autoscaling, you understand how it works. When you monitor metrics, you know they're reflecting EBS I/O and EC2 resource usage.
+
+This knowledge makes you a more effective Atlas user.
+
+Your homework: Create an Atlas cluster. Enable storage autoscaling. Load some data. Monitor the metrics in the Atlas UI and correlate them with what you've learned about EBS. Watch a cluster tier upgrade happen. Observe how Atlas handles it.
+
+Hands-on experience solidifies conceptual knowledge.
+
+Thank you for your attention. Go forth and use MongoDB Atlas with confidence and understanding.
+
+End of lecture.

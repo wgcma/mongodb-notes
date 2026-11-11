@@ -1,0 +1,1223 @@
+MongoDB Atlas Data Federation: A Complete Guide
+
+Welcome to our lecture on MongoDB Atlas Data Federation. Today we're going to explore one of Atlas's most powerful features: the ability to query data stored in AWS S3 using MongoDB Query Language, without loading that data into a database cluster.
+
+This is a game-changing capability. It lets you analyze massive datasets, access historical archives, and integrate data lakes with your operational databases, all using familiar MongoDB queries.
+
+By the end of this session, you'll understand what Data Federation is, how it works under the hood, when to use it, and how to implement it effectively.
+
+Let's begin.
+
+
+PART 1: WHAT IS DATA FEDERATION - THE CONCEPT AND USE CASES
+
+Before we dive into technical details, let's understand what Data Federation actually is and why it exists.
+
+Imagine you have terabytes of historical data. Customer transactions from five years ago. Log files from old application versions. Sensor readings from legacy IoT devices. This data is valuable for analytics, but you don't need it in your live MongoDB cluster. It would waste resources and inflate costs.
+
+Traditionally, you'd have two options. Option one: Keep it in MongoDB. Pay for storage, RAM, and compute for data you rarely access. Expensive. Option two: Export it to S3. Save money on storage, but lose the ability to query it with MongoDB tools. You'd need to use SQL-based tools like Athena, or big data frameworks like Spark.
+
+Data Federation gives you a third option: Store the data in S3, keep it in JSON or BSON format, and query it directly using MongoDB Query Language. No loading into a cluster. No data movement. Just point Data Federation at your S3 buckets and start querying.
+
+Let me give you the formal definition.
+
+MongoDB Atlas Data Federation is a managed service that provides a federated query engine. It allows you to run MongoDB queries across data stored in multiple locations: S3 buckets, Atlas clusters, and even HTTP endpoints. The query engine handles the complexity of reading different data formats, pushing down filters, and returning results in MongoDB document format.
+
+From your application's perspective, Data Federation looks like a MongoDB database. You connect using a standard MongoDB connection string. You run find, aggregate, and other query operations. But behind the scenes, Data Federation is reading from S3, not from a MongoDB cluster.
+
+Now let's explore the use cases where Data Federation shines.
+
+Use case one: Cold data archival and querying.
+
+You have years of historical order data. It's not accessed frequently, but occasionally you need to run analytics: What was our revenue by region in 2020? How many customers placed orders above one thousand dollars in 2019?
+
+You export old orders to S3 in BSON or JSON format. You create a Data Federation virtual database that maps to those S3 files. Now you can query historical orders using MongoDB aggregation pipelines, just like they were in a live cluster.
+
+The cost savings are massive. S3 storage costs pennies per gigabyte per month. Atlas cluster storage costs dollars per gigabyte per month. For terabytes of cold data, S3 is ten to fifty times cheaper.
+
+Use case two: Data lake analytics.
+
+Your organization has a data lake in S3. Different teams dump data there: application logs, clickstream events, sensor telemetry, third-party data feeds.
+
+This data is in various formats: JSON, CSV, Parquet, Avro. Different teams use different tools to analyze it: data scientists use Python and Pandas, analysts use SQL via Athena.
+
+With Data Federation, MongoDB developers can query this data lake using familiar MongoDB syntax. You can run aggregation pipelines on CSV files in S3. You can join data from S3 with data in an Atlas cluster. You can build dashboards and reports using MongoDB Charts connected to Data Federation.
+
+Use case three: Real-time plus historical queries.
+
+You have an Atlas cluster with the last three months of user activity data. You have five years of historical activity in S3.
+
+You want to run a query: Show me all activities for user ID 12345 across all time. The last three months come from Atlas. The older data comes from S3.
+
+Data Federation can query both sources and return a unified result set. It's transparent to your application. You just query the federated database, and Data Federation handles fetching data from Atlas and S3.
+
+Use case four: Multi-cloud and hybrid data access.
+
+Your primary database is in Atlas on AWS. But you have data in Azure Blob Storage or Google Cloud Storage. Or you have on-premises data exposed via HTTP endpoints.
+
+Data Federation can connect to multiple cloud storage systems. It federates queries across them, giving you a single query interface for distributed data.
+
+Use case five: Schema-on-read exploration.
+
+You have raw, unstructured data in S3. It doesn't have a fixed schema. Different documents have different fields.
+
+Data Federation lets you explore this data interactively. You connect, run queries, examine the structure, and understand the data without needing to define schemas upfront.
+
+This is powerful for data discovery and ad-hoc analysis.
+
+Now let's discuss what Data Federation is not.
+
+It's not a replacement for Atlas clusters. Data Federation is optimized for analytical queries on cold data. For operational workloads with frequent reads and writes, you need an Atlas cluster.
+
+It's not real-time. Query latency is higher than Atlas clusters because Data Federation reads from S3, which has higher latency than EBS volumes attached to MongoDB instances.
+
+It's not for transactional workloads. Data Federation is read-only. You can't insert, update, or delete data through Data Federation. It's for querying, not mutation.
+
+It's not automatically synced with Atlas clusters. If you want to archive data from Atlas to S3 for Data Federation, you need to handle the export process yourself or use tools like Realm Sync or custom scripts.
+
+With those clarifications, let's dive into how Data Federation actually works.
+
+
+PART 2: ARCHITECTURE - HOW DATA FEDERATION WORKS UNDER THE HOOD
+
+Data Federation is a complex distributed system. Let's peel back the layers and understand the architecture.
+
+At the highest level, Data Federation consists of several components:
+
+Component one: The query engine. This is the core. It's a modified version of MongoDB that can read from external data sources, not just local storage. Think of it as mongod without the storage layer, replaced with connectors to S3 and other sources.
+
+Component two: Storage connectors. These are adapters that know how to read data from different sources. The S3 connector reads objects from S3 buckets. The Atlas connector queries Atlas clusters. The HTTP connector fetches data from REST APIs.
+
+Component three: The metadata store. This is a database that stores information about your federated databases: which S3 buckets map to which collections, what file formats are used, what partitioning schemes exist.
+
+Component four: The query optimizer. This analyzes your queries and determines the most efficient execution plan. It decides which filters to push down to the storage layer, how to partition work across multiple S3 files, and how to optimize joins.
+
+Component five: The data cache. To improve performance, Data Federation caches frequently accessed data in memory. This reduces the need to repeatedly read the same S3 objects.
+
+Let's trace the path of a query through this architecture.
+
+You issue a query from your application:
+
+db.orders.find({ customer_id: 12345, year: 2020 })
+
+Your application connects to Data Federation using a connection string that looks like:
+
+mongodb://my-data-federation.a.query.mongodb.net/
+
+This connection string points to the Data Federation query engine, not a standard mongod.
+
+The query arrives at the query engine. The engine parses it, just like a normal MongoDB would.
+
+Next, the engine consults the metadata store. It looks up the orders collection. The metadata says: "The orders collection maps to S3 bucket my-bucket, prefix /orders/, partitioned by year."
+
+The query includes a filter on year equals 2020. The query optimizer sees this. It knows the data is partitioned by year. It determines that only the /orders/year=2020/ prefix in S3 needs to be read. Objects in /orders/year=2019/ or /orders/year=2021/ can be ignored.
+
+This is called partition pruning. It's a huge performance optimization. Instead of scanning all files, Data Federation only reads files for the relevant year.
+
+The query optimizer also sees a filter on customer_id. This can't be used for partition pruning because the data isn't partitioned by customer_id. But the optimizer notes it for later filtering.
+
+Now the S3 connector kicks in. It calls the S3 ListObjectsV2 API to enumerate all objects under /orders/year=2020/. Let's say there are one hundred files, each containing one day's worth of orders for 2020.
+
+The query engine decides how to parallelize the work. It might spawn ten worker threads, each responsible for reading ten files.
+
+Each worker thread calls the S3 GetObject API to download a file. The file is in BSON format. The worker parses the BSON, extracting documents.
+
+As documents are parsed, the worker applies the filter: customer_id equals 12345. Documents that don't match are discarded. Matching documents are collected.
+
+This filtering happens at the worker thread level, not after all data is loaded. This is called predicate pushdown. It reduces the amount of data transferred and processed.
+
+The worker threads stream results back to the query engine. The engine aggregates results from all workers and returns them to your application.
+
+From your application's perspective, it's just MongoDB returning documents. You don't see the S3 reads, the parallel workers, or the partition pruning. It's transparent.
+
+Now let's discuss data formats.
+
+Data Federation supports multiple formats:
+
+Format one: BSON. This is MongoDB's native binary format. If you've exported data from MongoDB using mongodump or mongoexport with BSON, Data Federation can read it directly. This is the most efficient format because no conversion is needed.
+
+Format two: JSON. Standard JSON files. Data Federation parses the JSON and converts it to BSON internally. Slightly less efficient than BSON but still performant.
+
+Format three: CSV. Comma-separated values. Data Federation can read CSV files and treat each row as a document. You define the schema: which columns map to which fields, what data types to use.
+
+Format four: TSV. Tab-separated values. Similar to CSV but with tabs as delimiters.
+
+Format five: Parquet. A columnar storage format popular in big data ecosystems. Data Federation can read Parquet files, which is powerful for analytics workloads where you're querying specific columns.
+
+Format six: Avro. Another big data format. Data Federation can parse Avro and present it as MongoDB documents.
+
+Format seven: ORC. Optimized Row Columnar format. Used in Hadoop ecosystems. Data Federation supports it.
+
+The variety of formats is a strength. You can query existing data lakes without converting files to BSON first.
+
+Let me explain how partitioning works, because it's critical for performance.
+
+When you store data in S3 for Data Federation, you should partition it. Partitioning means organizing files into directories based on a key.
+
+For example, partitioning by year and month:
+
+/orders/year=2020/month=01/
+/orders/year=2020/month=02/
+/orders/year=2021/month=01/
+
+Each directory contains files for that time period.
+
+When you configure Data Federation, you tell it about this partitioning scheme. You define partition fields: year and month.
+
+Now when you query with a filter on year or month, Data Federation uses partition pruning. It only reads directories that match the filter.
+
+This dramatically reduces the amount of data scanned, improving query performance and reducing costs. S3 charges for data transfer, so reading less data saves money.
+
+Let's talk about the metadata store in more detail.
+
+The metadata store is a MongoDB database managed by Atlas. It stores your Data Federation configuration.
+
+When you create a federated database, you define:
+
+The database name.
+The storage configuration: which S3 buckets, which prefixes, credentials for access.
+The collection mappings: which collections correspond to which S3 paths.
+The partition definitions: which fields are used for partitioning, what the directory structure looks like.
+The file format: BSON, JSON, CSV, Parquet, etc.
+The schema for CSV files: column names, data types, headers.
+
+All of this is stored in the metadata store. The query engine reads this configuration when executing queries.
+
+Now let's discuss how Data Federation handles schemas.
+
+MongoDB is schema-flexible. Documents in the same collection can have different fields. Data Federation maintains this flexibility.
+
+When querying BSON or JSON files, Data Federation doesn't enforce a schema. It reads documents as-is and returns them.
+
+For CSV or Parquet files, you define a schema during configuration. Data Federation uses this schema to convert rows to documents.
+
+For example, a CSV file with columns: customer_id, order_date, total_amount.
+
+You define the schema:
+
+customer_id: integer
+order_date: date
+total_amount: decimal
+
+Data Federation reads each row and creates a document:
+
+{ customer_id: 12345, order_date: ISODate("2020-01-15"), total_amount: 99.99 }
+
+The schema is stored in the metadata store and applied during query execution.
+
+Let's discuss performance characteristics.
+
+Data Federation queries are slower than querying an Atlas cluster. Why?
+
+First, network latency. Data Federation reads from S3 over the network. S3 has higher latency than local EBS volumes. A typical S3 GetObject call takes tens of milliseconds, compared to milliseconds for EBS.
+
+Second, serialization overhead. Data must be deserialized from storage format (JSON, Parquet, etc.) to BSON for MongoDB processing. This adds CPU overhead.
+
+Third, no indexes. Data Federation doesn't have indexes like MongoDB does. Every query does a full scan of the relevant files. You can't create an index on customer_id to speed up lookups.
+
+Fourth, S3 throughput limits. S3 has request rate limits per prefix. If you're scanning thousands of files rapidly, you might hit throttling.
+
+Given these constraints, Data Federation is best for analytical queries that scan large amounts of data infrequently. It's not for operational queries that need sub-second response times.
+
+However, Data Federation has optimizations to mitigate these issues.
+
+Optimization one: Parallel processing. Data Federation reads multiple files simultaneously using parallel workers. This increases throughput.
+
+Optimization two: Predicate pushdown. Filters are applied early, reducing data processed.
+
+Optimization three: Partition pruning. Only relevant files are read.
+
+Optimization four: Columnar format optimization. For Parquet and ORC files, Data Federation only reads the columns needed for the query, not entire rows.
+
+Optimization five: Caching. Frequently accessed data is cached in memory.
+
+These optimizations make Data Federation practical for many use cases, despite the inherent limitations.
+
+Now let's explore how to actually use Data Federation.
+
+
+PART 3: IMPLEMENTATION - SETTING UP AND CONFIGURING DATA FEDERATION
+
+Let's walk through setting up Data Federation step by step.
+
+Step one: Prepare your data in S3.
+
+Before you can query data with Data Federation, you need data in S3. Let's say you have historical order data you want to analyze.
+
+You export orders from your Atlas cluster. You can use mongoexport:
+
+mongoexport --uri="mongodb+srv://cluster.mongodb.net" --collection=orders --out=orders.json
+
+This creates a JSON file with all orders. For large datasets, you'd partition this. Export by year:
+
+mongoexport --uri="mongodb+srv://cluster.mongodb.net" --collection=orders --query='{"year":2020}' --out=orders-2020.json
+
+Repeat for each year.
+
+Next, organize the files in S3 with partitioning:
+
+aws s3 cp orders-2020.json s3://my-bucket/orders/year=2020/orders-2020.json
+aws s3 cp orders-2021.json s3://my-bucket/orders/year=2021/orders-2021.json
+
+Your S3 structure now looks like:
+
+s3://my-bucket/orders/year=2020/orders-2020.json
+s3://my-bucket/orders/year=2021/orders-2021.json
+
+This is partitioned by year.
+
+Step two: Create a Data Federation instance in Atlas.
+
+Log into the Atlas UI. Navigate to Data Federation. Click "Create Federated Database."
+
+Atlas asks for a name. Let's call it "AnalyticsDB."
+
+Atlas provisions the Data Federation infrastructure. This takes a minute. Behind the scenes, Atlas is deploying query engine instances, setting up metadata stores, and configuring networking.
+
+When complete, you have a Data Federation instance with a connection string:
+
+mongodb://analytics-db.a.query.mongodb.net/
+
+Step three: Configure storage.
+
+Now you need to tell Data Federation where your data is. In the Atlas UI, go to the Data Federation configuration.
+
+You add a data store. Select "AWS S3." You provide:
+
+Bucket name: my-bucket
+Region: us-east-1
+IAM credentials or IAM role for access.
+
+For credentials, you can use an IAM user's access key and secret key. Better yet, use an IAM role with cross-account access. Atlas can assume the role to access your S3 bucket.
+
+To set up the IAM role, you create a role in your AWS account with a trust policy that allows Atlas's AWS account to assume it. Atlas provides the account ID and external ID for the trust policy.
+
+The role needs an S3 read policy:
+
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:ListBucket"],
+  "Resource": ["arn:aws:s3:::my-bucket/*", "arn:aws:s3:::my-bucket"]
+}
+
+You create the role, attach the policy, and provide the role ARN to Atlas. Atlas can now access your bucket.
+
+Step four: Define databases and collections.
+
+In Data Federation, you create virtual databases and collections. These don't exist in MongoDB; they're mappings to S3 data.
+
+You create a database called "analytics." Within it, you create a collection called "orders."
+
+You configure the orders collection:
+
+Data source: AWS S3 store "my-bucket."
+Path: /orders/
+Partition fields: year
+File format: JSON
+
+You can define the partition structure. For our case, you specify that the directory structure is /orders/year={value}/. Data Federation will parse the year value from the path.
+
+Step five: Test the connection.
+
+From mongosh or your application, connect to Data Federation:
+
+mongosh "mongodb://analytics-db.a.query.mongodb.net/"
+
+You're now connected. You can query:
+
+use analytics
+db.orders.find({ year: 2020 }).limit(10)
+
+Data Federation reads from S3, parses the JSON, and returns documents. You see the results just like querying a regular MongoDB collection.
+
+Step six: Optimize with views and aggregation.
+
+You can create views in Data Federation to simplify queries. A view is a stored aggregation pipeline.
+
+For example, a view that shows orders over one thousand dollars:
+
+db.createView("high_value_orders", "orders", [
+  { $match: { total_amount: { $gte: 1000 } } }
+])
+
+Now you can query:
+
+db.high_value_orders.find({ year: 2020 })
+
+Data Federation applies the view's pipeline, adding the total_amount filter.
+
+Step seven: Query across Atlas and S3.
+
+Data Federation can also connect to Atlas clusters. This lets you query live data in Atlas alongside historical data in S3.
+
+In Data Federation configuration, you add another data source. Select "Atlas Cluster." Choose your cluster.
+
+Now you create a collection in Data Federation that maps to your live Atlas collection.
+
+You have two collections:
+
+orders_live: Maps to Atlas cluster, collection "orders."
+orders_historical: Maps to S3, path /orders/.
+
+You can query both:
+
+db.orders_live.find({ customer_id: 12345 })
+db.orders_historical.find({ customer_id: 12345 })
+
+Or combine them with $unionWith:
+
+db.orders_live.aggregate([
+  { $match: { customer_id: 12345 } },
+  { $unionWith: { coll: "orders_historical", pipeline: [ { $match: { customer_id: 12345 } } ] } }
+])
+
+This returns all orders for customer 12345 from both Atlas and S3.
+
+Step eight: Use MongoDB Charts for visualization.
+
+MongoDB Charts can connect to Data Federation. You create a data source pointing to your federated database.
+
+You build charts and dashboards querying S3 data. Revenue over time, customer distribution, product sales, all visualized from data in S3 without loading it into a cluster.
+
+Now let's discuss advanced configuration topics.
+
+
+PART 4: ADVANCED FEATURES - PARTITIONING, SCHEMAS, AND OPTIMIZATIONS
+
+Data Federation has powerful features for optimizing queries and handling complex data structures. Let's explore them.
+
+Advanced partitioning strategies:
+
+We've discussed partitioning by year. You can partition by multiple fields: year, month, day, region, product category.
+
+For example:
+
+/orders/year=2020/month=01/day=15/
+/orders/year=2020/month=01/day=16/
+
+This is a three-level partition: year, month, day.
+
+In Data Federation, you define:
+
+Partition fields: year, month, day
+Directory structure: /orders/year={year}/month={month}/day={day}/
+
+Now queries with filters on year, month, or day benefit from partition pruning.
+
+A query like:
+
+db.orders.find({ year: 2020, month: 1, day: 15 })
+
+Data Federation reads only /orders/year=2020/month=01/day=15/, ignoring all other directories.
+
+Partition pruning works on any combination of the partition fields. If you query by year and month, Data Federation reads all days in that month. If you query by year only, it reads all months and days in that year.
+
+The more granular your partitions, the more effective pruning is for specific queries.
+
+However, there's a trade-off. Too many small files hurt performance. S3 list and get operations have overhead. Millions of tiny files are slower than thousands of larger files.
+
+Best practice: Partition to a level that balances granularity and file size. For time-series data, partitioning by day or hour is common. Each partition should contain megabytes to gigabytes of data, not kilobytes.
+
+Defining schemas for CSV files:
+
+CSV files don't have embedded schema information. Data Federation needs you to define the schema.
+
+In the Data Federation configuration, you specify for CSV collections:
+
+Delimiter: comma, tab, pipe, etc.
+Headers: Does the file have a header row with column names?
+Column definitions: Name, data type, format.
+
+For example, a CSV file:
+
+customer_id,order_date,total_amount
+12345,2020-01-15,99.99
+12346,2020-01-16,149.50
+
+You define the schema:
+
+Column 1: customer_id, type: int
+Column 2: order_date, type: date, format: "yyyy-MM-dd"
+Column 3: total_amount, type: decimal
+
+Data Federation uses this to parse rows into documents:
+
+{ customer_id: 12345, order_date: ISODate("2020-01-15"), total_amount: 99.99 }
+
+For date and timestamp columns, you specify the format string so Data Federation can parse them correctly.
+
+Handling nested documents in JSON:
+
+JSON files can have nested structures:
+
+{
+  "customer_id": 12345,
+  "address": {
+    "street": "123 Main St",
+    "city": "New York"
+  }
+}
+
+Data Federation preserves this nesting. You can query nested fields:
+
+db.orders.find({ "address.city": "New York" })
+
+This works just like MongoDB.
+
+Arrays are also supported:
+
+{
+  "order_id": 1,
+  "items": [
+    { "product": "Widget", "quantity": 2 },
+    { "product": "Gadget", "quantity": 1 }
+  ]
+}
+
+You can query array fields:
+
+db.orders.find({ "items.product": "Widget" })
+
+Data Federation handles multikey queries, just like MongoDB.
+
+Using wildcard paths:
+
+Sometimes you have files in multiple subdirectories with varying structures. You can use wildcards in the path configuration.
+
+Path: /orders/*/
+
+This matches /orders/2020/, /orders/2021/, /orders/archive/, etc.
+
+Data Federation reads all matching prefixes. Useful when your directory structure is irregular or evolving.
+
+Combining multiple S3 buckets:
+
+You can configure Data Federation to read from multiple S3 buckets, even across different AWS accounts.
+
+You add multiple data stores, each with its own bucket and credentials. Then you map collections to different stores.
+
+Collection "orders_us" maps to bucket "my-us-bucket."
+Collection "orders_eu" maps to bucket "my-eu-bucket" in a different AWS account.
+
+You query both independently or combine them with $unionWith.
+
+Querying Parquet and columnar formats:
+
+Parquet is a columnar format. Data is stored column-by-column, not row-by-row. This is efficient for analytical queries that access specific columns.
+
+When you query Parquet files, Data Federation only reads the columns referenced in your query.
+
+Query:
+
+db.orders.find({ customer_id: 12345 }, { customer_id: 1, total_amount: 1 })
+
+Data Federation reads only the customer_id and total_amount columns from the Parquet files. It doesn't read other columns like order_date, items, etc.
+
+This reduces I/O and speeds up queries.
+
+Parquet also has built-in compression. Files are smaller, reducing storage costs and transfer times.
+
+If you're storing large datasets in S3 specifically for analytics, Parquet is often the best format.
+
+Handling schema evolution:
+
+Over time, your data schema might change. Old documents have different fields than new documents.
+
+Data Federation handles this gracefully because it's schema-flexible. When querying, it returns whatever fields exist in each document.
+
+If some documents have a "discount" field and others don't, queries work fine. Documents without the field simply omit it in results.
+
+For CSV files, if the schema changes, you might need to create separate collections for different schema versions. CSV isn't as flexible as JSON or BSON.
+
+Aggregation pipeline optimizations:
+
+Data Federation supports MongoDB's aggregation pipeline. Most stages work: $match, $project, $group, $sort, $limit, $lookup, etc.
+
+Data Federation optimizes pipelines by pushing stages down to the storage layer when possible.
+
+For example:
+
+db.orders.aggregate([
+  { $match: { year: 2020 } },
+  { $group: { _id: "$customer_id", total: { $sum: "$total_amount" } } }
+])
+
+Data Federation pushes the $match to the S3 read layer. Only 2020 data is read. The $group is executed after data is fetched.
+
+Some stages, like $match and $project, can be pushed down. Others, like $group and $sort, are executed in the query engine.
+
+Understanding which stages push down helps you write efficient queries.
+
+Wildcard indexes and query planning:
+
+Data Federation doesn't support creating indexes. But it does support wildcard indexes on Atlas clusters when you're querying Atlas via Data Federation.
+
+If you have a federated collection that maps to an Atlas cluster, and that cluster has a wildcard index, Data Federation can use it.
+
+For S3 data, there are no indexes. Every query is a scan. Design your partitions and queries accordingly.
+
+Caching and performance:
+
+Data Federation caches data in memory. Frequently accessed S3 objects are cached to avoid repeated downloads.
+
+The cache is managed automatically. You don't configure it. But understanding it exists helps explain performance patterns.
+
+The first time you query a dataset, it's slow because Data Federation downloads from S3. Subsequent queries on the same data are faster because they hit the cache.
+
+The cache has a limited size. Old or infrequently accessed data is evicted to make room for new data.
+
+For best performance, design queries to access the same partitions repeatedly so caching is effective.
+
+Now let's discuss real-world use cases with detailed examples.
+
+
+PART 5: USE CASES IN DEPTH - REAL-WORLD SCENARIOS
+
+Let's explore detailed use cases showing how Data Federation solves real problems.
+
+Use case one: E-commerce historical analytics.
+
+Scenario: You run an e-commerce platform. Your Atlas cluster has the last six months of orders. Older orders are archived to S3. Business wants to analyze five years of order history to identify trends.
+
+Implementation:
+
+Export old orders from Atlas to S3, partitioned by year and month:
+
+s3://my-bucket/orders/year=2019/month=01/orders.bson
+s3://my-bucket/orders/year=2019/month=02/orders.bson
+...
+s3://my-bucket/orders/year=2023/month=12/orders.bson
+
+Configure Data Federation with:
+
+Collection "orders_archive" mapping to s3://my-bucket/orders/
+Partition fields: year, month
+Format: BSON
+
+Now run analytics queries:
+
+Revenue by year:
+
+db.orders_archive.aggregate([
+  { $group: { _id: "$year", total_revenue: { $sum: "$total_amount" } } },
+  { $sort: { _id: 1 } }
+])
+
+Top products by sales:
+
+db.orders_archive.aggregate([
+  { $unwind: "$items" },
+  { $group: { _id: "$items.product_id", total_sold: { $sum: "$items.quantity" } } },
+  { $sort: { total_sold: -1 } },
+  { $limit: 10 }
+])
+
+These queries scan S3 data, aggregating across years. The cost is a fraction of keeping all data in Atlas.
+
+Use case two: Log analysis and troubleshooting.
+
+Scenario: Your application generates logs. Current logs are in Atlas for fast querying. Old logs are in S3. When troubleshooting, you need to search across all logs, recent and historical.
+
+Implementation:
+
+Stream application logs to Atlas for the last thirty days. Use TTL indexes to expire old logs automatically.
+
+Archive logs older than thirty days to S3, partitioned by date:
+
+s3://my-logs/app-logs/year=2024/month=01/day=15/logs.json
+
+Configure Data Federation:
+
+Collection "logs_historical" mapping to s3://my-logs/app-logs/
+Partition fields: year, month, day
+Format: JSON
+
+When troubleshooting, query both:
+
+Recent logs from Atlas:
+
+db.logs.find({ level: "ERROR", timestamp: { $gte: ISODate("2024-01-20") } })
+
+Historical logs from S3:
+
+db.logs_historical.find({ level: "ERROR", year: 2024, month: 1, day: 15 })
+
+Or combine:
+
+db.logs.aggregate([
+  { $match: { level: "ERROR" } },
+  { $unionWith: { coll: "logs_historical", pipeline: [ { $match: { level: "ERROR" } } ] } },
+  { $sort: { timestamp: -1 } },
+  { $limit: 100 }
+])
+
+This searches all logs, returning the most recent 100 errors from both Atlas and S3.
+
+Use case three: IoT sensor data analytics.
+
+Scenario: You have thousands of IoT sensors generating readings every minute. That's millions of documents per day. Storing all data in Atlas is prohibitively expensive. You need to analyze trends over months or years.
+
+Implementation:
+
+Ingest sensor readings into Atlas. Keep the last seven days for real-time monitoring.
+
+Daily, export data older than seven days to S3 in Parquet format for efficiency. Partition by date and sensor location:
+
+s3://my-sensors/readings/year=2024/month=01/day=15/region=us-west/data.parquet
+
+Configure Data Federation:
+
+Collection "sensor_readings" mapping to s3://my-sensors/readings/
+Partition fields: year, month, day, region
+Format: Parquet
+
+Run long-term analytics:
+
+Average temperature by region over the last year:
+
+db.sensor_readings.aggregate([
+  { $match: { year: { $gte: 2023 }, sensor_type: "temperature" } },
+  { $group: { _id: "$region", avg_temp: { $avg: "$value" } } }
+])
+
+Anomaly detection across all sensors:
+
+db.sensor_readings.aggregate([
+  { $match: { year: 2024, month: 1 } },
+  { $group: { _id: "$sensor_id", max_value: { $max: "$value" }, min_value: { $min: "$value" } } },
+  { $match: { max_value: { $gt: 100 } } }  // Flag sensors with readings above threshold
+])
+
+Data Federation scans Parquet files in S3, executing these aggregations efficiently.
+
+Use case four: Combining operational and analytical data.
+
+Scenario: You have customer data in an Atlas operational cluster. You have transaction history in S3. You need to generate reports combining both: customer profile with lifetime transaction summary.
+
+Implementation:
+
+Keep current customer profiles in Atlas collection "customers."
+
+Store all historical transactions in S3, partitioned by year:
+
+s3://my-data/transactions/year=2023/transactions.parquet
+
+Configure Data Federation:
+
+Collection "customers_live" mapping to Atlas cluster "customers" collection.
+Collection "transactions_historical" mapping to s3://my-data/transactions/
+Partition fields: year
+Format: Parquet
+
+Run a query joining Atlas customers with S3 transactions:
+
+db.customers_live.aggregate([
+  { $match: { account_status: "active" } },
+  {
+    $lookup: {
+      from: "transactions_historical",
+      localField: "customer_id",
+      foreignField: "customer_id",
+      as: "transactions"
+    }
+  },
+  {
+    $project: {
+      customer_name: 1,
+      email: 1,
+      total_transactions: { $size: "$transactions" },
+      total_spent: { $sum: "$transactions.amount" }
+    }
+  }
+])
+
+This $lookup joins live customer data from Atlas with historical transaction data from S3. Data Federation handles fetching from both sources and performing the join.
+
+Use case five: Multi-region data aggregation.
+
+Scenario: Your company operates globally. Each region has its own Atlas cluster with regional customer data. You need to run global analytics across all regions.
+
+Implementation:
+
+Each region has an Atlas cluster: US, EU, APAC.
+
+Configure Data Federation with three data sources:
+
+"Atlas US" pointing to the US cluster.
+"Atlas EU" pointing to the EU cluster.
+"Atlas APAC" pointing to the APAC cluster.
+
+Create virtual collections:
+
+"customers_us" mapping to Atlas US cluster, "customers" collection.
+"customers_eu" mapping to Atlas EU cluster, "customers" collection.
+"customers_apac" mapping to Atlas APAC cluster, "customers" collection.
+
+Run a global aggregation:
+
+db.customers_us.aggregate([
+  { $group: { _id: null, us_count: { $sum: 1 }, us_revenue: { $sum: "$lifetime_value" } } },
+  {
+    $unionWith: {
+      coll: "customers_eu",
+      pipeline: [ { $group: { _id: null, eu_count: { $sum: 1 }, eu_revenue: { $sum: "$lifetime_value" } } } ]
+    }
+  },
+  {
+    $unionWith: {
+      coll: "customers_apac",
+      pipeline: [ { $group: { _id: null, apac_count: { $sum: 1 }, apac_revenue: { $sum: "$lifetime_value" } } } ]
+    }
+  }
+])
+
+Data Federation queries all three regions and returns aggregated results. You get a global view without replicating data.
+
+These use cases show the versatility of Data Federation. It's not just for archival. It's for solving complex data access patterns.
+
+
+PART 6: PERFORMANCE OPTIMIZATION - MAKING QUERIES FAST
+
+Data Federation queries can be slow if not optimized. Let's discuss strategies to maximize performance.
+
+Strategy one: Partition pruning.
+
+Ensure your queries include filters on partition fields. This is the most important optimization.
+
+Bad query:
+
+db.orders.find({ customer_id: 12345 })
+
+If customer_id isn't a partition field, Data Federation scans all files in S3. Slow.
+
+Good query:
+
+db.orders.find({ customer_id: 12345, year: 2020, month: 1 })
+
+Now Data Federation only scans /year=2020/month=01/. Much faster.
+
+Always include partition field filters when possible.
+
+Strategy two: Use columnar formats for analytical queries.
+
+Parquet and ORC are columnar. They're faster for queries that access specific columns.
+
+If you're querying a subset of fields:
+
+db.orders.find({}, { customer_id: 1, total_amount: 1 })
+
+Parquet reads only those two columns. JSON or BSON reads entire documents.
+
+For analytics, prefer Parquet.
+
+Strategy three: Limit result set size.
+
+Don't fetch millions of documents to your application. Use $limit or $match to reduce results.
+
+Bad:
+
+db.orders.find({})
+
+This returns all documents. Overwhelming.
+
+Good:
+
+db.orders.find({ year: 2020 }).limit(1000)
+
+Returns a manageable subset.
+
+For large result sets, use aggregation to summarize data before returning:
+
+db.orders.aggregate([
+  { $match: { year: 2020 } },
+  { $group: { _id: "$customer_id", total: { $sum: "$total_amount" } } }
+])
+
+Returns aggregated summary, not raw documents.
+
+Strategy four: Organize files efficiently in S3.
+
+Don't have millions of tiny files. Combine small files into larger ones.
+
+Ideal file size: ten megabytes to one gigabyte. This balances parallelism and overhead.
+
+If you have one gigabyte of data split into one million one-kilobyte files, performance suffers. Combine into one hundred ten-megabyte files instead.
+
+Strategy five: Use appropriate data types.
+
+In CSV schemas, use the correct data types. Don't make everything a string.
+
+If "total_amount" is numeric, define it as decimal, not string. This allows numeric operations and comparisons to be more efficient.
+
+Strategy six: Understand and use predicate pushdown.
+
+Data Federation pushes filters down to the storage layer. Make sure your filters are push-down-able.
+
+Simple equality and range filters on partition fields push down well.
+
+Complex expressions or functions might not. For example:
+
+db.orders.find({ $where: "this.total_amount > 100" })
+
+The $where clause isn't push-down-able. Data Federation reads all documents and evaluates the JavaScript.
+
+Better:
+
+db.orders.find({ total_amount: { $gt: 100 } })
+
+This can be pushed down.
+
+Strategy seven: Monitor query execution.
+
+Use explain to understand how Data Federation executes your query.
+
+db.orders.find({ year: 2020 }).explain("executionStats")
+
+The explain output shows which stages executed where, how many documents scanned, and how much data transferred.
+
+Look for:
+
+Documents scanned versus documents returned. A high ratio means inefficient filtering.
+Execution time. Identify slow stages.
+Data transfer. High transfer indicates lack of partition pruning.
+
+Use this information to optimize queries.
+
+Strategy eight: Cache frequently accessed data.
+
+Data Federation caches automatically, but you can help. Run the same queries repeatedly to benefit from caching.
+
+If you have a dashboard that refreshes every five minutes, the queries hit the cache. The first run is slow, subsequent runs are faster.
+
+Strategy nine: Pre-aggregate data in S3.
+
+If you're running the same aggregation repeatedly, consider pre-aggregating and storing the results in S3.
+
+For example, daily revenue summary. Instead of aggregating raw orders every time, export a pre-aggregated summary:
+
+{ date: "2020-01-15", total_revenue: 10000, order_count: 150 }
+
+Store these in S3. Query the summary instead of raw orders. Much faster.
+
+Strategy ten: Use Atlas clusters for hot data.
+
+If a subset of your S3 data is queried frequently, consider loading it into an Atlas cluster temporarily.
+
+Run the heavy queries against Atlas. When done, drop the data.
+
+This hybrid approach uses S3 for long-term storage and Atlas for performance when needed.
+
+
+PART 7: LIMITATIONS AND CONSIDERATIONS - WHAT YOU CAN'T DO
+
+Data Federation is powerful, but it has limitations. Let's discuss them.
+
+Limitation one: Read-only.
+
+You cannot insert, update, or delete data through Data Federation. It's purely for queries.
+
+If you need to modify S3 data, you must do it outside Data Federation: re-export from Atlas, update files locally and re-upload, or use data processing tools like Spark.
+
+Limitation two: No indexes.
+
+Data Federation doesn't support creating indexes on S3 data. Every query scans files.
+
+For Atlas-backed collections in Data Federation, existing indexes on the Atlas cluster are used. But for S3, no indexes.
+
+This means queries on non-partition fields are slow. You must rely on partition pruning and efficient data organization.
+
+Limitation three: Limited transaction support.
+
+Data Federation doesn't support multi-document transactions. Each query is isolated.
+
+You can't start a transaction, run multiple queries, and commit. This is fine for analytics but limits operational use cases.
+
+Limitation four: Latency.
+
+Queries are slower than Atlas clusters. Expect seconds to minutes for large scans, not milliseconds.
+
+Data Federation isn't for low-latency operational queries. It's for batch analytics and reporting.
+
+Limitation five: No real-time data.
+
+Data in S3 is static until you update it. Data Federation doesn't automatically sync with Atlas clusters.
+
+If you export data to S3 once a day, queries show yesterday's data, not today's.
+
+For near-real-time, you need to frequently export or use a combination of Data Federation for historical and Atlas for current.
+
+Limitation six: S3 consistency model.
+
+S3 is eventually consistent for some operations. If you upload a file and immediately query it via Data Federation, it might not appear.
+
+In practice, this is rarely an issue because uploads complete quickly. But be aware of it.
+
+Limitation seven: Cost of S3 requests.
+
+S3 charges for GET and LIST requests. Large scans with many files incur costs.
+
+A query scanning one thousand files makes one thousand GET requests. At $0.0004 per thousand requests, that's minimal. But for millions of files, costs add up.
+
+Design partitions and queries to minimize requests.
+
+Limitation eight: Limited join performance.
+
+Data Federation supports $lookup for joins. But joins between large datasets are slow.
+
+Joining a million-document collection in Atlas with a billion-document collection in S3 is computationally expensive.
+
+Optimize by filtering both sides before joining, or denormalize data to avoid joins.
+
+Limitation nine: Schema mismatches.
+
+If your S3 data has inconsistent schemas, queries might behave unexpectedly.
+
+For example, if some documents have "total_amount" as a number and others as a string, comparisons might not work as expected.
+
+Ensure data exported to S3 has consistent schemas, or handle schema variations in your queries.
+
+Limitation ten: Dependency on S3 availability.
+
+Data Federation depends on S3. If S3 experiences an outage in your region, Data Federation queries fail.
+
+This is rare, but it's a dependency to be aware of.
+
+
+PART 8: COST ANALYSIS - UNDERSTANDING THE ECONOMICS
+
+Let's discuss the cost of using Data Federation and how it compares to alternatives.
+
+Data Federation pricing model:
+
+Atlas charges for Data Federation based on data processed. The pricing is per terabyte of data scanned.
+
+As of 2026, the rate is approximately $5 per terabyte processed. This varies by region and may change, so check Atlas's current pricing.
+
+Processed means data read from S3 and processed by the query engine. Not data returned to the application.
+
+If you scan one hundred gigabytes of S3 data to return ten megabytes of results, you're charged for one hundred gigabytes.
+
+This encourages efficient queries with partition pruning.
+
+S3 storage costs:
+
+S3 Standard storage costs about $0.023 per gigabyte per month.
+
+For one terabyte, that's $23.52 per month.
+
+S3 also charges for requests: $0.0004 per one thousand GET requests, $0.005 per one thousand LIST requests.
+
+Data transfer from S3 to Data Federation is free within the same region.
+
+Comparing to Atlas cluster storage:
+
+Atlas cluster storage costs vary by tier, but roughly $0.10 to $0.25 per gigabyte per month, including compute.
+
+For one terabyte, that's $100 to $250 per month.
+
+S3 storage is about four to ten times cheaper than Atlas cluster storage.
+
+Example cost calculation:
+
+You have ten terabytes of historical data. You run analytics queries monthly, scanning about one terabyte each time.
+
+S3 storage: 10 TB × $23.52 = $235.20 per month.
+Data Federation processing: 1 TB × $5 = $5 per month.
+S3 requests: negligible, maybe $1 per month.
+Total: about $241 per month.
+
+In Atlas cluster: 10 TB × $150 (mid-range estimate) = $1,500 per month.
+
+Savings: $1,259 per month. Over eighty percent cheaper.
+
+Break-even analysis:
+
+If you query frequently, processing costs add up. At what point is an Atlas cluster cheaper?
+
+With $5 per terabyte processed, you'd need to process two hundred terabytes per month for processing costs to equal $1,000.
+
+If your ten terabyte dataset requires scanning the entire dataset twenty times per month, you hit two hundred terabytes processed.
+
+At that frequency, an Atlas cluster might be more cost-effective.
+
+But most use cases don't scan entire datasets that frequently. Partition pruning reduces scans.
+
+Optimization for cost:
+
+To minimize Data Federation costs:
+
+Use partition pruning to scan less data.
+Pre-aggregate data to reduce scan size.
+Use columnar formats like Parquet to read only needed columns.
+Limit query frequency for large scans.
+
+Hidden costs:
+
+Don't forget the cost of exporting data to S3. If you're exporting frequently, data transfer from Atlas to S3 incurs costs.
+
+Data transfer out from Atlas to the internet is about $0.09 per gigabyte. Transferring within AWS (Atlas to S3 in same region) is free.
+
+Use AWS PrivateLink or VPC peering to avoid data transfer charges.
+
+Total cost of ownership:
+
+Include operational costs: engineering time to set up and maintain Data Federation, data pipelines to export to S3, monitoring and troubleshooting.
+
+For large datasets, the savings in storage and compute far outweigh operational costs.
+
+For small datasets, the operational overhead might not be worth it.
+
+
+PART 9: BEST PRACTICES - RECOMMENDATIONS FOR SUCCESS
+
+Let's consolidate best practices for using Data Federation effectively.
+
+Best practice one: Design for partitions.
+
+From the start, organize data in S3with a partitioning scheme. Date-based is most common: year, month, day.
+
+Include partition filters in all queries.
+
+Best practice two: Choose the right data format.
+
+For structured data with a schema, use Parquet. It's efficient and compressible.
+
+For semi-structured or variable schema, use BSON or JSON.
+
+For integrating with existing data lakes, use whatever format exists (CSV, Avro, ORC). Data Federation supports it.
+
+Best practice three: Automate data export.
+
+Set up automated pipelines to export data from Atlas to S3. Use scheduled Atlas exports, custom scripts with mongoexport, or ETL tools like Apache Airflow.
+
+Ensure exports run regularly to keep S3 data fresh.
+
+Best practice four: Test queries before running them.
+
+Use limit and small date ranges to test queries. Verify partition pruning is working with explain.
+
+Once confirmed efficient, run the full query.
+
+Best practice five: Monitor and alert.
+
+Set up monitoring for Data Federation query performance and costs. Alert if processing costs spike unexpectedly.
+
+Atlas provides metrics on data processed. Track this monthly.
+
+Best practice six: Use Data Federation for the right workloads.
+
+Data Federation is for analytics, reporting, and historical queries.
+
+Don't use it for operational queries, real-time dashboards, or transactional workloads.
+
+Keep hot data in Atlas, cold data in S3.
+
+Best practice seven: Secure access with IAM.
+
+Use IAM roles, not access keys, for S3 access. Rotate roles regularly.
+
+Apply least privilege: grant only the necessary S3 permissions (GetObject, ListBucket on specific buckets/prefixes).
+
+Best practice eight: Version your data.
+
+If you update S3 data, keep versions. S3 supports versioning.
+
+This allows you to revert if a bad export corrupts data.
+
+Best practice nine: Document your schema.
+
+For CSV files, document the schema definitions. For JSON/BSON, document the expected structure.
+
+This helps future developers understand the data.
+
+Best practice ten: Consider data lifecycle policies.
+
+Use S3 lifecycle policies to transition old data to cheaper storage classes: S3 Infrequent Access or Glacier.
+
+Data Federation can query S3 IA. For Glacier, you'd need to restore objects first.
+
+Best practice eleven: Test disaster recovery.
+
+Ensure you can recreate Data Federation configuration if needed. Export configuration as code (Terraform, Atlas API calls).
+
+Test restoring from S3 snapshots.
+
+Best practice twelve: Educate your team.
+
+Ensure developers understand Data Federation's capabilities and limitations. Provide training on writing efficient queries.
+
+
+PART 10: SUMMARY AND FUTURE DIRECTIONS
+
+Let's summarize what we've learned about MongoDB Atlas Data Federation.
+
+Data Federation is a managed query engine that lets you run MongoDB queries on data stored in S3, Atlas clusters, and other sources.
+
+It's ideal for querying cold, historical, or archived data without the cost of keeping it in a live database cluster.
+
+Key benefits:
+
+Cost savings: S3 storage is much cheaper than cluster storage.
+Flexibility: Query multiple data sources with a unified interface.
+Scalability: Handle petabyte-scale datasets.
+Simplicity: Use MongoDB Query Language, no need to learn new tools.
+
+Architecture:
+
+Query engine reads from storage connectors (S3, Atlas, HTTP).
+Metadata store holds configuration.
+Query optimizer applies partition pruning and predicate pushdown.
+Parallel workers process data concurrently.
+
+Performance:
+
+Partition pruning is critical. Always filter on partition fields.
+Use columnar formats (Parquet) for analytics.
+Optimize file sizes: megabytes to gigabytes, not kilobytes.
+Understand query patterns and design data layout accordingly.
+
+Use cases:
+
+Historical data analytics.
+Data lake querying.
+Log analysis.
+IoT sensor data.
+Multi-region aggregation.
+
+Costs:
+
+Pay for data processed, about $5 per terabyte.
+S3 storage costs about $23 per terabyte per month.
+Much cheaper than Atlas cluster storage for large, infrequently queried datasets.
+
+Limitations:
+
+Read-only, no writes.
+No indexes on S3 data.
+Higher latency than Atlas clusters.
+No real-time sync.
+
+Best practices:
+
+Partition your data.
+Use appropriate formats.
+Automate exports.
+Monitor costs.
+Secure with IAM.
+
+Looking ahead, Data Federation continues to evolve. MongoDB is adding features:
+
+More data source connectors: Support for Azure Blob Storage, Google Cloud Storage, and additional databases.
+Better performance: Caching improvements, smarter query optimization.
+Write support: Future versions might allow writing back to S3 in limited scenarios.
+Integration with Atlas App Services: Using Data Federation as a backend for serverless functions and GraphQL APIs.
+
+Data Federation represents the convergence of operational databases and analytical data lakes. It bridges the gap, letting you use one query language for both.
+
+Your homework: Export a subset of data from an Atlas cluster to S3. Set up Data Federation. Run queries on the S3 data. Experiment with partitioning. Compare query performance with and without partition pruning. Analyze the cost.
+
+Hands-on experience will deepen your understanding.
+
+Thank you for your attention. Go forth and query your data, wherever it lives.
+
+End of lecture.

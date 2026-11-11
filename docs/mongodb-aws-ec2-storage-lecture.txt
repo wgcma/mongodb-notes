@@ -1,0 +1,533 @@
+MongoDB on AWS EC2: Storage Architecture and EBS Deep Dive
+
+Welcome to our lecture on MongoDB storage architecture when running on Amazon Web Services EC2 instances. Today we're going to explore how MongoDB uses AWS infrastructure, dive deep into Elastic Block Store volumes, and understand the critical relationship between autoscaling and storage provisioning.
+
+This is essential knowledge for anyone deploying MongoDB in the cloud. By the end of this session, you'll understand the storage layer completely, from instance types to volume provisioning to the challenges of dynamic scaling.
+
+Let's begin.
+
+
+PART 1: MONGODB ON EC2 - THE ARCHITECTURE OVERVIEW
+
+Before we dive into storage specifics, let's establish what it means to run MongoDB on EC2.
+
+EC2 stands for Elastic Compute Cloud. It's AWS's virtual server offering. When you launch MongoDB on EC2, you're running mongod or mongos processes on Linux or Windows virtual machines in Amazon's data centers.
+
+This is different from MongoDB Atlas, which is MongoDB's fully managed cloud service. With Atlas, MongoDB manages the infrastructure for you. With self-managed MongoDB on EC2, you control everything: the instances, the storage, the networking, the scaling. This gives you flexibility but also responsibility.
+
+Let me paint the picture of a typical MongoDB deployment on EC2.
+
+You have a replica set with three members. Each member runs on its own EC2 instance. Why separate instances? For high availability. If one instance fails, the other two continue operating. The replica set holds an election, promotes a secondary to primary, and your application keeps running.
+
+Each EC2 instance has compute resources: CPU cores and RAM. For MongoDB, you typically choose memory-optimized instance types like R6i or R7i. The 'R' stands for RAM-optimized. MongoDB loves RAM because it caches frequently accessed data and indexes in memory. The more RAM, the better performance.
+
+A common configuration might be r6i.2xlarge instances. This gives you eight vCPUs and sixty-four gigabytes of RAM per instance. For production workloads, you might go bigger: r6i.4xlarge with sixteen vCPUs and one hundred twenty-eight gigabytes of RAM.
+
+Now here's the critical part: EC2 instances are ephemeral when it comes to storage. The instance itself can be stopped, terminated, or fail. If you store your MongoDB data on the instance's local disk, called instance store, that data disappears when the instance goes away.
+
+This is where EBS comes in.
+
+
+PART 2: EBS VOLUMES - PERSISTENT STORAGE FOR MONGODB
+
+EBS stands for Elastic Block Store. Think of it as a virtual hard drive that you attach to your EC2 instance.
+
+The key word is persistent. EBS volumes exist independently of EC2 instances. If your instance fails, the EBS volume survives. You can detach it from the failed instance and attach it to a new instance. Your MongoDB data remains intact.
+
+This is why virtually every production MongoDB deployment on EC2 uses EBS volumes for data storage.
+
+Let me explain how this works at a practical level.
+
+When you launch an EC2 instance, you specify one or more EBS volumes to attach. MongoDB's data directory, typically /data/db on Linux, lives on an EBS volume. The MongoDB process writes database files, journal files, and index files to this volume.
+
+From MongoDB's perspective, it's just a file system. MongoDB doesn't know or care that it's writing to a network-attached EBS volume versus a local disk. It sees a mounted file system at /data/db and writes to it.
+
+But under the hood, EBS volumes are network-attached storage. They're connected to your EC2 instance over the AWS network. This has implications for performance, which we'll discuss.
+
+EBS volumes come in several types. Let me walk through each one and explain when to use them for MongoDB.
+
+First, there's gp2 and gp3. GP stands for General Purpose SSD. These are solid-state drives that balance cost and performance. GP2 is the older generation. GP3 is newer and better.
+
+GP3 volumes are the most common choice for MongoDB. Here's why:
+
+GP3 provides a baseline performance of three thousand IOPS and one hundred twenty-five megabytes per second throughput, regardless of volume size. IOPS stands for Input/Output Operations Per Second. It's a measure of how many read or write operations the disk can handle.
+
+For MongoDB, IOPS matter. Every query, every insert, every update is disk I/O. Higher IOPS means better performance.
+
+With GP3, you can provision up to sixteen thousand IOPS and one thousand megabytes per second throughput. You pay for the base volume size plus any additional IOPS or throughput you provision above the baseline.
+
+This makes GP3 flexible. Small databases might use the baseline three thousand IOPS. Larger, more active databases might provision ten thousand IOPS or more.
+
+Let's look at a practical example. You have a MongoDB replica set with one terabyte of data per member. You create a GP3 volume of one point two terabytes to allow for growth. At baseline, this gives you three thousand IOPS.
+
+But you're running a high-transaction workload. Three thousand IOPS isn't enough. So you provision an additional seven thousand IOPS, bringing you to ten thousand IOPS total. This costs extra, but it ensures your database performs well.
+
+The second EBS type is io1 and io2. IO stands for Provisioned IOPS. These are designed for I/O-intensive workloads.
+
+IO2 volumes provide higher durability than GP3. They're rated for ninety-nine point nine nine nine percent annual durability, meaning the chance of volume failure is extremely low. GP3 is ninety-nine point eight to ninety-nine point nine percent.
+
+IO2 also supports much higher IOPS. You can provision up to sixty-four thousand IOPS on a single volume, versus sixteen thousand for GP3.
+
+When do you use IO2 for MongoDB? When you need maximum performance and reliability. Mission-critical databases, extremely high transaction volumes, latency-sensitive applications.
+
+The trade-off is cost. IO2 volumes are significantly more expensive than GP3. You pay for the storage size and the provisioned IOPS. For most MongoDB workloads, GP3 is sufficient. But if you need that extra performance and durability, IO2 is there.
+
+Third type: st1 and sc1. These are hard disk drives, not SSDs. ST1 is throughput-optimized. SC1 is cold storage.
+
+You generally don't use these for MongoDB's primary data. They're too slow. MongoDB needs the random I/O performance of SSDs. Hard drives are sequential-access optimized, which doesn't match MongoDB's access patterns.
+
+However, you might use ST1 or SC1 for backups or archived data. If you're running mongodump or file-based snapshots to a separate volume, an ST1 volume could be cost-effective.
+
+Now let's talk about volume size versus performance.
+
+With GP2 volumes, IOPS scaled with size. A one hundred gigabyte GP2 volume got three hundred IOPS. A one terabyte volume got three thousand IOPS. The ratio was three IOPS per gigabyte, up to a maximum of sixteen thousand IOPS.
+
+This created a problem. If you needed high IOPS but didn't need much storage, you had to provision a large volume just to get the IOPS. Wasteful.
+
+GP3 solved this. IOPS and throughput are independent of size. You can have a one hundred gigabyte GP3 volume with ten thousand IOPS. You pay for the storage and the IOPS separately.
+
+For MongoDB, this is great. You can match IOPS to your workload without over-provisioning storage.
+
+Let's discuss volume attachment and configuration.
+
+Each EBS volume attaches to an EC2 instance as a block device, like /dev/xvdf or /dev/nvme1n1, depending on the instance type and virtualization.
+
+You format this block device with a file system. For MongoDB on Linux, you typically use XFS. XFS is a robust, high-performance file system that handles MongoDB's workload well. It supports large files, handles concurrent writes efficiently, and is well-tested with MongoDB.
+
+Some deployments use ext4, which also works, but XFS is recommended in MongoDB's documentation.
+
+Once formatted, you mount the volume. In your /etc/fstab file, you add an entry to mount the volume at /data/db on boot.
+
+Here's an example fstab entry:
+
+/dev/nvme1n1 /data/db xfs defaults,nofail 0 2
+
+The nofail option ensures the instance boots even if the volume isn't attached, preventing boot failures.
+
+In your MongoDB configuration file, you specify the data directory:
+
+storage:
+  dbPath: /data/db
+
+Now MongoDB writes all its data to the EBS volume.
+
+One critical consideration: volume encryption.
+
+EBS supports encryption at rest. When you create a volume, you can enable encryption. All data written to the volume is encrypted using AWS-managed keys or your own KMS keys.
+
+For MongoDB, this provides an additional security layer. Even if someone gains physical access to AWS's storage systems, your data is encrypted and unreadable.
+
+Encryption has minimal performance impact. AWS uses hardware acceleration for encryption, so the overhead is negligible.
+
+Best practice: always enable EBS encryption for production MongoDB volumes. There's no good reason not to.
+
+Another consideration: snapshots.
+
+EBS allows you to create snapshots, which are point-in-time backups of your volume. Snapshots are stored in S3 and are incremental. The first snapshot is a full copy. Subsequent snapshots only store changed blocks.
+
+For MongoDB, snapshots provide a backup mechanism. You can take daily snapshots of your data volumes. If data is corrupted or deleted, you restore from a snapshot.
+
+However, there's a catch with MongoDB snapshots. MongoDB writes data to disk asynchronously. At any given moment, the data on disk might not be fully consistent. If you snapshot a running MongoDB volume, the snapshot might capture an inconsistent state.
+
+The solution is to use MongoDB's fsyncLock command. This flushes all pending writes and locks the database. Then you take the snapshot. Then you unlock with fsyncUnlock.
+
+Alternatively, you can snapshot a secondary replica set member. Since secondaries are read-only from the application's perspective, the consistency risk is lower.
+
+Or, use application-level backups like mongodump or continuous backup solutions. We'll touch on this more later.
+
+Now let's discuss volume limits and constraints.
+
+Each EC2 instance type has a maximum number of EBS volumes you can attach. For most modern instance types, it's around twenty-seven volumes. For MongoDB, you typically attach one or two: one for data, possibly a second for the journal if you want to separate I/O.
+
+There's also a limit on total EBS bandwidth. Each instance type has a maximum aggregate EBS throughput. For example, an r6i.2xlarge might support up to ten thousand megabits per second to EBS. If you exceed this, performance is throttled.
+
+This matters when you have multiple EBS volumes or high I/O workloads. The instance's network bandwidth is shared between EBS, inter-instance traffic, and internet traffic.
+
+For high-performance MongoDB deployments, you choose instance types with high EBS bandwidth. The "EBS-optimized" instances provide dedicated bandwidth for EBS, ensuring storage I/O doesn't compete with network traffic.
+
+Alright, that's the deep dive on EBS volumes. Now let's talk about how this all works when MongoDB is running on EC2.
+
+
+PART 3: MONGODB'S USE OF EC2 AND EBS IN PRACTICE
+
+Let's walk through a real-world MongoDB deployment on EC2 and see how all the pieces fit together.
+
+Scenario: You're deploying a three-member replica set for a production application. Your dataset is five hundred gigabytes, with about two hundred gigabytes of indexes. You expect growth to one terabyte over the next year. Your workload is read-heavy with moderate writes.
+
+Step one: Choose your instance type.
+
+Your working set, the frequently accessed data and indexes, is about three hundred gigabytes. You need enough RAM to cache this. You choose r6i.4xlarge instances: sixteen vCPUs, one hundred twenty-eight gigabytes of RAM.
+
+Why one hundred twenty-eight gigabytes of RAM for three hundred gigabytes working set? Because the operating system, MongoDB process overhead, and other processes use some RAM. You want headroom. Aim for your working set to be sixty to seventy percent of total RAM.
+
+Step two: Provision your EBS volumes.
+
+You create GP3 volumes of one point five terabytes each. This gives you room to grow from five hundred gigabytes to one terabyte, plus extra buffer.
+
+You provision each volume with eight thousand IOPS and five hundred megabytes per second throughput. This matches your workload's I/O requirements based on testing.
+
+Step three: Attach and configure the volumes.
+
+You attach each volume to its respective EC2 instance. You format with XFS, mount at /data/db, and configure MongoDB's dbPath to use this directory.
+
+Step four: Optimize the instance for MongoDB.
+
+You disable transparent huge pages, a Linux feature that can hurt MongoDB performance. You set the readahead value for the EBS volume to improve sequential read performance.
+
+You configure the instance's network settings to ensure low latency between replica set members. You place instances in the same availability zone if latency is critical, or across multiple zones for higher availability.
+
+Step five: Launch MongoDB.
+
+You start mongod on each instance. The replica set forms, elections happen, one member becomes primary, two become secondaries. Applications connect and start using the database.
+
+Now, let's discuss what happens during normal operation.
+
+MongoDB writes data to the EBS volume. Each write operation travels over the network to the EBS storage backend. AWS handles the replication of EBS data across multiple physical devices in the availability zone for durability.
+
+From MongoDB's perspective, a write is complete when the EBS volume acknowledges it. This acknowledgment happens in milliseconds under normal conditions.
+
+But remember, EBS is network-attached. There's inherent latency compared to local SSDs. Typical EBS latency is sub-millisecond for cached operations, a few milliseconds for uncached.
+
+For comparison, local NVMe SSDs on EC2 instances can provide latencies in the tens of microseconds. But local SSDs are ephemeral. EBS is persistent. For MongoDB, persistence is more important than the absolute lowest latency.
+
+Let me describe a write's journey in detail.
+
+Your application sends an insert command to the MongoDB primary. The primary receives it, validates it, and writes it to memory, specifically the WiredTiger storage engine's cache.
+
+WiredTiger also writes the operation to the journal, a write-ahead log on disk. This journal write goes to the EBS volume. It's a sequential append, which is fast even on network storage.
+
+Later, during a checkpoint, WiredTiger flushes the in-memory changes to the data files on the EBS volume. Checkpoints happen every sixty seconds by default, or when the journal reaches two gigabytes.
+
+These writes to EBS are batched and optimized. WiredTiger doesn't flush every single operation immediately. It aggregates them, reducing the number of disk I/O operations.
+
+Meanwhile, the EBS volume itself is doing work. When data is written, EBS replicates it to multiple physical disks within the availability zone. This happens transparently. You don't see it, but it's critical for durability.
+
+If a physical disk fails, EBS automatically fails over to a replica. Your MongoDB instance never knows there was a failure. Writes continue without interruption.
+
+Now let's talk about reads.
+
+When MongoDB needs to read data not in its cache, it reads from the EBS volume. MongoDB issues a read I/O operation. This travels to the EBS backend, retrieves the data, and returns it.
+
+If the data is in EBS's own cache, the read is very fast. EBS has caching layers to optimize for frequently accessed data.
+
+If the data isn't cached, EBS reads it from the underlying storage. This is slower but still within a few milliseconds.
+
+The key to performance is MongoDB's cache, the WiredTiger cache. If your working set fits in RAM, most reads are served from memory. Disk reads are relatively rare.
+
+This is why we sized the instance with one hundred twenty-eight gigabytes of RAM. The goal is to minimize disk I/O by caching aggressively.
+
+Let's discuss failure scenarios.
+
+Scenario one: An EBS volume fails.
+
+EBS volumes have a failure rate. AWS publishes an annual failure rate, or AFR, of about zero point one to zero point two percent for GP3 volumes. That's one to two failures per thousand volumes per year.
+
+When a volume fails, the EC2 instance loses access to it. MongoDB can't read or write data. The mongod process might crash or become unresponsive.
+
+In a replica set, this is okay. The other two members are still running. The replica set holds an election. A secondary becomes the new primary. Applications experience a brief interruption, typically ten to thirty seconds, then continue with the new primary.
+
+The failed member stays down. You need to replace it. You launch a new EC2 instance, create a new EBS volume, and perform an initial sync from an existing member. This copies all the data to the new member, bringing it up to date. Once synced, it becomes a secondary and the replica set is back to full strength.
+
+Scenario two: An EC2 instance fails but the EBS volume is fine.
+
+The instance itself crashes, maybe a hardware failure in AWS's infrastructure. The mongod process stops. But the EBS volume containing your data is intact.
+
+You can detach the EBS volume from the failed instance and attach it to a new instance. Start mongod on the new instance, pointing to the existing data directory. MongoDB reads the data from the volume and rejoins the replica set.
+
+This is faster than resyncing from scratch because the data is already there. You're just moving it to a new compute instance.
+
+Scenario three: Data corruption on the EBS volume.
+
+This is rare but possible. A bug in MongoDB, a file system issue, or even cosmic rays flipping bits in memory before they're written to disk.
+
+If data corruption is detected, MongoDB might fail to start or throw errors during operation.
+
+Your recovery options: restore from an EBS snapshot if you have one. Or, remove the corrupted member from the replica set and perform a fresh initial sync from a healthy member.
+
+This is why replica sets have multiple members. Redundancy protects against corruption. If one member's data is corrupted, the others have good copies.
+
+Now let's talk about performance optimization for MongoDB on EBS.
+
+Optimization one: Provision adequate IOPS.
+
+Don't under-provision. If your workload needs ten thousand IOPS, provision ten thousand. Under-provisioning leads to I/O throttling, which manifests as slow queries and high latency.
+
+Monitor your IOPS usage with CloudWatch metrics. If you're consistently hitting your provisioned IOPS limit, increase it.
+
+Optimization two: Use EBS-optimized instances.
+
+Always. EBS-optimized instances have dedicated bandwidth for EBS traffic. This prevents network congestion from affecting disk I/O.
+
+Most modern instance types are EBS-optimized by default, but verify.
+
+Optimization three: Enable EBS Multi-Attach for read replicas.
+
+Actually, scratch that. EBS Multi-Attach allows a single volume to attach to multiple instances, but it requires specialized file systems and doesn't work with standard MongoDB setups. This is not a typical optimization.
+
+Let me give you a real optimization: Use Provisioned IOPS for write-heavy workloads.
+
+If you have a high volume of writes, IO2 volumes with provisioned IOPS give you consistent, predictable performance. GP3 can burst but might throttle under sustained load.
+
+Optimization four: Separate journal and data.
+
+Some deployments place MongoDB's journal on a separate EBS volume from the data files. This isolates write I/O for the journal, which is sequential, from the random I/O of the data files.
+
+This can improve performance, especially on older hardware or with heavy write workloads. But on modern GP3 or IO2 volumes with high IOPS, the benefit is marginal. Most deployments use a single volume.
+
+Optimization five: Tune the file system.
+
+Use XFS with noatime and nodiratime mount options. This disables access time tracking, reducing unnecessary writes.
+
+Set the readahead value appropriately. For random workloads like MongoDB, a lower readahead is better. For sequential workloads, higher.
+
+Optimization six: Monitor and adjust.
+
+Use CloudWatch to monitor EBS metrics: VolumeReadOps, VolumeWriteOps, VolumeIdleTime, BurstBalance for GP3 volumes. These tell you if your volumes are performing well or struggling.
+
+If BurstBalance on a GP3 volume drops to zero, you're exhausting your burst capacity. Increase provisioned IOPS.
+
+Alright, now let's tackle the complex topic of autoscaling and its impact on EBS.
+
+
+PART 4: AUTOSCALING AND EBS VOLUME PROVISIONING
+
+Autoscaling is powerful but tricky when it comes to stateful services like MongoDB.
+
+Let me explain the challenge.
+
+With stateless applications, autoscaling is straightforward. Web servers, API servers, they don't store data locally. You spin up new instances, they join a load balancer, they start serving requests. Scale down, you terminate instances, they disappear. Easy.
+
+MongoDB is stateful. Each instance stores data. You can't just spin up a new MongoDB instance and expect it to work. It needs to have the data. And that data lives on EBS volumes.
+
+This creates complexity.
+
+Let's walk through what autoscaling means for MongoDB on EC2.
+
+First, understand that MongoDB replica sets don't traditionally autoscale in the way stateless apps do. A replica set has a fixed number of members: typically three or five. You don't dynamically add and remove members based on load.
+
+Why? Because adding a member requires syncing data, which takes time. If your dataset is one terabyte, syncing a new member might take hours. By the time it's synced, the load spike might be over. Removing a member risks losing redundancy if another member fails during the removal.
+
+Instead, you scale vertically, changing instance types, or you shard, distributing data across multiple replica sets.
+
+But let's explore what happens if you do attempt horizontal autoscaling with MongoDB.
+
+Scenario: You have an autoscaling group managing your MongoDB instances. During high load, the autoscaler decides to launch a new instance.
+
+Step one: The autoscaling group launches a new EC2 instance.
+
+Step two: What about storage?
+
+Here's the problem. The new instance needs an EBS volume with MongoDB data. But EBS volumes are specific, persistent resources. You can't just clone a volume instantly.
+
+You have a few options.
+
+Option one: Attach an empty EBS volume and perform an initial sync.
+
+The new instance gets a fresh, empty EBS volume. You add the instance to the replica set. MongoDB performs an initial sync, copying all data from an existing member to the new member.
+
+This works but it's slow. For large datasets, it can take many hours. During this time, the new member doesn't help with the load. It's actually a burden because it's consuming bandwidth and I/O on the source member.
+
+Option two: Restore from an EBS snapshot.
+
+You have EBS snapshots of your data volumes. When the new instance launches, you create a new EBS volume from the latest snapshot and attach it.
+
+This is faster than initial sync because the volume starts with most of the data. The new member only needs to catch up on changes since the snapshot.
+
+But snapshots are point-in-time. If the snapshot is twelve hours old, the new member needs to replay twelve hours of oplog to catch up. If the oplog doesn't go back that far, you still need to do a full initial sync.
+
+Option three: Pre-provision standby members.
+
+Instead of dynamically launching new instances, you keep standby members running but not in the replica set. They have data, they're synced, but they're not voting members.
+
+When you need to scale, you add the standby to the replica set. It joins almost immediately because it's already synced.
+
+The downside is cost. You're paying for instances that aren't actively serving traffic.
+
+Option four: Use sharding instead of replica set autoscaling.
+
+Rather than scaling individual replica sets, you shard your database. Each shard is a replica set. To handle more load, you add more shards.
+
+Adding a shard is a planned operation, not an automatic response to load. You provision new instances, set up a new replica set, add it as a shard, and the balancer migrates data to it over time.
+
+This is how MongoDB scales horizontally at the cluster level. It's not autoscaling in the traditional sense, but it's the MongoDB way.
+
+Now let's talk about EBS volume provisioning challenges with autoscaling.
+
+Challenge one: Volume size.
+
+When you create a volume from a snapshot, you can specify a size equal to or larger than the snapshot. But if your data has grown since the snapshot, you might need a larger volume.
+
+This requires scripting. Your autoscaling launch template or user data script needs to determine the appropriate volume size, create the volume from the snapshot, and potentially resize it.
+
+Challenge two: IOPS provisioning.
+
+Each new volume needs the correct IOPS provisioned. If you provision too few, performance suffers. Too many, you waste money.
+
+Ideally, your launch process automatically provisions IOPS based on the current workload. This requires integration with monitoring systems to determine the appropriate IOPS.
+
+Challenge three: Availability zone placement.
+
+EBS volumes are tied to a specific availability zone. An EBS volume in us-east-1a can only attach to instances in us-east-1a.
+
+If your autoscaling group spans multiple availability zones, you need volume management logic to create volumes in the correct zone for each new instance.
+
+Challenge four: Snapshot consistency and freshness.
+
+For fast recovery, you need recent snapshots. Ideally, you snapshot every few hours or even continuously.
+
+But taking snapshots has overhead. Each snapshot locks the volume briefly. For write-heavy workloads, frequent snapshots can impact performance.
+
+You need to balance snapshot frequency against performance impact.
+
+Challenge five: Cleanup.
+
+When autoscaling scales down, it terminates instances. What happens to the EBS volumes?
+
+By default, EBS volumes attached to instances are deleted when the instance terminates, if the "delete on termination" flag is set.
+
+For MongoDB, this might not be what you want. If you terminate an instance, you might want to keep the volume for potential recovery or forensic analysis.
+
+You need to configure your autoscaling and instance settings carefully to avoid accidental data loss.
+
+Let me give you a real-world architecture that handles these challenges.
+
+Architecture: MongoDB with managed autoscaling.
+
+Component one: A base replica set with three permanent members. These never scale down. They're your core, always-on instances.
+
+Component two: Additional read replicas that can scale. These are secondary members configured with priority zero and votes zero. They don't participate in elections. They're read-only.
+
+When load increases, you add read replicas. Applications configured with read preference "secondaryPreferred" or "nearest" distribute read traffic to these replicas.
+
+When load decreases, you remove read replicas. Since they don't vote, removing them doesn't affect the replica set's ability to elect a primary.
+
+Each read replica has its own EBS volume. When you add a replica, you create a volume from a recent snapshot and let it catch up. When you remove a replica, you can delete the volume or keep it for a period before deletion.
+
+This architecture separates the stateful, critical primary and voting secondaries from the scalable read replicas.
+
+It's not perfect. Adding a replica still takes time for initial sync or catch-up. But it's more manageable than trying to autoscale the entire replica set.
+
+Let's discuss an alternative: MongoDB Atlas.
+
+Atlas is MongoDB's managed service on AWS, Azure, and GCP. With Atlas, autoscaling is built-in and managed for you.
+
+Atlas handles EBS volume provisioning, snapshot management, instance scaling, and all the complexity we've been discussing. You set policies: scale up when CPU exceeds seventy-five percent, scale down when below fifty percent. Atlas does the rest.
+
+Under the hood, Atlas uses the same EC2 instances and EBS volumes we've been discussing. But MongoDB's engineers have automated all the hard parts: volume resizing, IOPS adjustments, snapshot-based recovery for new instances.
+
+If you're running MongoDB on AWS and autoscaling is important, seriously consider Atlas. It solves these problems so you don't have to.
+
+But if you're committed to self-managed MongoDB on EC2, let's discuss best practices.
+
+Best practice one: Don't autoscale your primary replica set members.
+
+Keep the core replica set, the voting members that can become primary, at a fixed size. Three or five members, permanently running.
+
+Best practice two: Autoscale read replicas if needed.
+
+Add non-voting secondaries during high read load. Remove them during low load. Ensure applications use appropriate read preferences to distribute load.
+
+Best practice three: Maintain recent snapshots.
+
+Automate EBS snapshots. Take them every few hours. Tag them with metadata: replica set name, member role, timestamp. This makes it easy to find the right snapshot for recovery.
+
+Best practice four: Script everything.
+
+Autoscaling with MongoDB requires custom scripting. Scripts to create volumes from snapshots, calculate appropriate IOPS, attach volumes, configure instances, add members to replica sets.
+
+Don't try to do this manually. Automate it completely and test thoroughly.
+
+Best practice five: Monitor everything.
+
+CloudWatch metrics for EC2: CPU, network, disk I/O. CloudWatch metrics for EBS: IOPS, throughput, latency. MongoDB metrics: replication lag, oplog window, query performance.
+
+Set up alarms. If replication lag exceeds ten seconds, alert. If EBS IOPS are throttled, alert. If oplog window shrinks below two hours, alert.
+
+Monitoring is your early warning system.
+
+Best practice six: Test failure scenarios.
+
+Regularly test what happens when instances fail, when volumes fail, when autoscaling triggers. Ensure your automation handles these gracefully.
+
+Run game days where you intentionally cause failures and verify recovery works as expected.
+
+Best practice seven: Document everything.
+
+Document your architecture, your autoscaling policies, your volume provisioning process, your recovery procedures. Ensure the team knows how everything works.
+
+In a production incident, you don't want to be figuring out how to attach an EBS volume. You want clear runbooks.
+
+Let me give you a final, advanced topic: using Amazon EFS instead of EBS.
+
+EFS is Elastic File System, AWS's managed NFS service. Unlike EBS, which is block storage attached to a single instance, EFS is a shared file system accessible from multiple instances.
+
+Could you use EFS for MongoDB?
+
+Theoretically, yes. You could mount an EFS file system on multiple MongoDB instances and point them at the same data directory.
+
+But in practice, no. Don't do this.
+
+MongoDB is designed for local or block storage. It makes assumptions about file system behavior, locking, and performance that don't hold with network file systems like NFS.
+
+You'd encounter locking issues, performance problems, and potential data corruption. MongoDB's documentation explicitly says not to use NFS for data storage.
+
+EBS is the right choice. Block storage, attached to a single instance, with predictable performance and behavior.
+
+Alright, we've covered MongoDB on EC2, EBS volumes in depth, and the complex relationship with autoscaling. Let's summarize.
+
+
+PART 5: SUMMARY AND BEST PRACTICES
+
+Let's recap what we've learned.
+
+MongoDB on EC2 uses virtual machine instances for compute and EBS volumes for persistent storage. EBS provides the durability and reliability needed for database storage.
+
+EBS volumes come in multiple types. GP3 is the most common for MongoDB: cost-effective, flexible IOPS provisioning, good performance. IO2 is for high-performance, mission-critical workloads: higher IOPS, better durability, higher cost.
+
+Each MongoDB instance has one or more EBS volumes attached. The data directory lives on an EBS volume. Volumes are formatted with XFS, encrypted for security, and sized appropriately for the dataset plus growth.
+
+MongoDB writes to EBS volumes asynchronously. WiredTiger journals writes, caches data in memory, and flushes to disk during checkpoints. EBS handles replication and durability transparently.
+
+Performance depends on provisioned IOPS, instance type, and how well the working set fits in RAM. Monitor with CloudWatch, adjust IOPS and volume size as needed.
+
+Autoscaling MongoDB is challenging because of the stateful nature of database storage. EBS volumes can't be instantly cloned or shared. Adding new members requires time for data sync.
+
+Best approach: keep core replica set members fixed, scale read replicas if needed, or use sharding for horizontal scale. Automate snapshot management, volume provisioning, and member addition.
+
+Alternatively, use MongoDB Atlas, which handles all this complexity for you.
+
+Best practices summary:
+
+One: Use GP3 or IO2 EBS volumes for MongoDB data. Provision adequate IOPS for your workload.
+
+Two: Enable EBS encryption. Protect data at rest.
+
+Three: Use XFS file system. Mount with noatime option.
+
+Four: Size EBS volumes with growth in mind. Plan for dataset expansion.
+
+Five: Take regular EBS snapshots. Automate snapshot creation and retention.
+
+Six: Use EBS-optimized instances. Ensure dedicated EBS bandwidth.
+
+Seven: Monitor EBS metrics. Watch for IOPS throttling, high latency, or low burst balance.
+
+Eight: Don't autoscale core replica set members. Keep voting members fixed.
+
+Nine: If autoscaling is needed, scale read replicas. Use non-voting secondaries.
+
+Ten: Automate volume provisioning. Script everything for consistency and speed.
+
+Eleven: Test failure and recovery. Ensure your processes work under pressure.
+
+Twelve: Consider MongoDB Atlas. It solves these operational challenges.
+
+MongoDB on AWS EC2 with EBS storage is a proven, reliable architecture. Millions of deployments run this way successfully. But it requires understanding the storage layer, careful planning, and ongoing operational diligence.
+
+Your homework: Deploy a three-member MongoDB replica set on EC2. Use GP3 volumes. Configure XFS with appropriate mount options. Take an EBS snapshot and practice restoring from it. Monitor CloudWatch metrics for a week and analyze the patterns.
+
+Hands-on experience will solidify these concepts.
+
+Thank you for your attention. Go forth and deploy MongoDB on AWS with confidence.
+
+End of lecture.

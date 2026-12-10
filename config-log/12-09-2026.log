@@ -1,0 +1,112 @@
+
+# [16:10:07] 01-create-vm.sh: Build image mongo-vm:ubuntu2204
+docker build -t mongo-vm:ubuntu2204 -   # Dockerfile is inline in 01-create-vm.sh
+
+# [16:10:25] 01-create-vm.sh: Create network mongonet (if missing)
+docker network create mongonet 
+
+# [16:10:25] 01-create-vm.sh: Run mongo-vm1 (2 CPUs, 3g RAM)
+docker run -d --name mongo-vm1 --hostname mongo-vm1.mongonet --network mongonet --network-alias mongo-vm1.mongonet --privileged --tmpfs /run --tmpfs /run/lock --cpus 2 --memory 3g --ulimit nofile=64000:64000 --ulimit nproc=64000:64000 -p 127.0.0.1:28017:27017 -v mongo-vm1-data:/data --restart unless-stopped mongo-vm:ubuntu2204 
+
+# [16:10:26] 01-create-vm.sh: Wait for systemd to boot
+
+# [16:10:28] 02-prepare-vm.sh: Install MongoDB runtime dependencies
+docker exec mongo-vm1 apt-get update -qq 
+docker exec mongo-vm1 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libcurl4 openssl liblzma5 libgssapi-krb5-2 libwrap0 libldap-2.5-0 libsasl2-2 libsasl2-modules libsasl2-modules-gssapi-mit procps jq 
+
+# [16:10:40] 02-prepare-vm.sh: Create mongodb user and /data
+docker exec mongo-vm1 bash -c id\ mongodb\ \>/dev/null\ 2\>\&1\ \|\|\ useradd\ --system\ --user-group\ --no-create-home\ --shell\ /usr/sbin/nologin\ mongodb 
+docker exec mongo-vm1 install -d -o mongodb -g mongodb -m 750 /data 
+
+# [16:10:40] 02-prepare-vm.sh: Raise systemd service limits
+docker exec mongo-vm1 bash -c mkdir\ -p\ /etc/systemd/system.conf.d\ \&\&\ printf\ \"\[Manager\]\\nDefaultLimitNOFILE=64000\\nDefaultLimitNPROC=64000\\n\"\ \>\ /etc/systemd/system.conf.d/mongodb.conf\ \&\&\ systemctl\ daemon-reexec 
+
+# [16:10:40] 02-prepare-vm.sh: Verify
+docker exec mongo-vm1 hostname -f 
+docker exec mongo-vm1 getent hosts mongo-vm1.mongonet 
+docker exec mongo-vm1 bash -c echo\ \"nofile=\$\(ulimit\ -n\)\ nproc=\$\(ulimit\ -u\)\" 
+docker exec mongo-vm1 bash -c echo\ \"max_map_count=\$\(cat\ /proc/sys/vm/max_map_count\)\ THP=\$\(cat\ /sys/kernel/mm/transparent_hugepage/enabled\)\" 
+docker exec mongo-vm1 curl -s -o /dev/null -w https://cloud.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://cloud.mongodb.com 
+docker exec mongo-vm1 curl -s -o /dev/null -w https://api-agents.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://api-agents.mongodb.com 
+# ERROR: set MMS_GROUP_ID and MMS_API_KEY in vm/.env (see .env.example).
+
+# [16:10:51] step: Pre-check without credentials: install agent package (not configured or started)
+docker exec mongo-vm1 curl -fsSL -o /tmp/mms-agent.deb https://cloud.mongodb.com/download/agent/automation/mongodb-mms-automation-agent-manager_latest_arm64.ubuntu2204.deb 
+docker exec mongo-vm1 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/mms-agent.deb 
+docker exec mongo-vm1 bash -c dpkg-query\ -W\ mongodb-mms-automation-agent-manager\;\ ls\ -l\ /etc/mongodb-mms/\;\ grep\ -E\ \"\^mms\"\ /etc/mongodb-mms/automation-agent.config\;\ systemctl\ is-enabled\ mongodb-mms-automation-agent\;\ systemctl\ is-active\ mongodb-mms-automation-agent 
+
+# [session] Commands run by hand before the scripts
+open -a Docker
+docker info; docker ps -a
+curl -sIL <agent .deb URL>   # confirmed arm64 build exists for ubuntu2204 and ubuntu2004
+curl -sf https://opsmanager.mongodb.com/static/version_manifest/8.0.json
+./01-create-vm.sh
+./02-prepare-vm.sh
+./03-install-mongodb.sh      # stopped: no credentials in vm/.env
+
+# [16:31:34] status check
+docker ps -a; docker stats --no-stream; docker exec mongo-vm1 (systemctl, ps, df)
+
+# [16:33:10] 01-create-vm.sh: mongo-vm1 already exists; starting it
+docker start mongo-vm1 
+
+# [16:33:10] 02-prepare-vm.sh: Install MongoDB runtime dependencies
+docker exec mongo-vm1 apt-get update -qq 
+docker exec mongo-vm1 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libcurl4 openssl liblzma5 libgssapi-krb5-2 libwrap0 libldap-2.5-0 libsasl2-2 libsasl2-modules libsasl2-modules-gssapi-mit procps jq 
+
+# [16:33:13] 02-prepare-vm.sh: Create mongodb user and /data
+docker exec mongo-vm1 bash -c id\ mongodb\ \>/dev/null\ 2\>\&1\ \|\|\ useradd\ --system\ --user-group\ --no-create-home\ --shell\ /usr/sbin/nologin\ mongodb 
+docker exec mongo-vm1 install -d -o mongodb -g mongodb -m 750 /data 
+
+# [16:33:13] 02-prepare-vm.sh: Raise systemd service limits
+docker exec mongo-vm1 bash -c mkdir\ -p\ /etc/systemd/system.conf.d\ \&\&\ printf\ \"\[Manager\]\\nDefaultLimitNOFILE=64000\\nDefaultLimitNPROC=64000\\n\"\ \>\ /etc/systemd/system.conf.d/mongodb.conf\ \&\&\ systemctl\ daemon-reexec 
+
+# [16:33:13] 02-prepare-vm.sh: Verify
+docker exec mongo-vm1 hostname -f 
+docker exec mongo-vm1 getent hosts mongo-vm1.mongonet 
+docker exec mongo-vm1 bash -c echo\ \"nofile=\$\(ulimit\ -n\)\ nproc=\$\(ulimit\ -u\)\" 
+docker exec mongo-vm1 bash -c echo\ \"max_map_count=\$\(cat\ /proc/sys/vm/max_map_count\)\ THP=\$\(cat\ /sys/kernel/mm/transparent_hugepage/enabled\)\" 
+docker exec mongo-vm1 curl -s -o /dev/null -w https://cloud.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://cloud.mongodb.com 
+docker exec mongo-vm1 curl -s -o /dev/null -w https://api-agents.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://api-agents.mongodb.com 
+
+# [16:35:53] 03-install-mongodb.sh: mongo-vm1: remove the unused Cloud Manager agent
+docker exec mongo-vm1 apt-get purge -y -qq mongodb-mms-automation-agent-manager 
+
+# [16:35:54] 03-install-mongodb.sh: mongo-vm1: install mongodb-org 8.0
+docker exec mongo-vm1 curl -fsSL -o /usr/share/keyrings/mongodb-server-8.0.asc https://www.mongodb.org/static/pgp/server-8.0.asc 
+docker exec mongo-vm1 bash -c echo\ \'deb\ \[\ arch=arm64\ signed-by=/usr/share/keyrings/mongodb-server-8.0.asc\ \]\ https://repo.mongodb.org/apt/ubuntu\ jammy/mongodb-org/8.0\ multiverse\'\ \>\ /etc/apt/sources.list.d/mongodb-org-8.0.list 
+docker exec mongo-vm1 apt-get update -qq 
+docker exec mongo-vm1 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mongodb-org 
+
+# [16:36:08] 03-install-mongodb.sh: mongo-vm1: configure and start mongod
+docker exec mongo-vm1 install -d -o mongodb -g mongodb -m 750 /data/db 
+docker exec mongo-vm1 systemctl enable mongod 
+# write /etc/mongod.conf (contents are in 03-install-mongodb.sh)
+docker exec mongo-vm1 systemctl restart mongod 
+
+# [16:36:11] 03-install-mongodb.sh: Replica set rs0
+docker exec mongo-vm1 mongosh --quiet --eval rs.initiate\(\{_id:\'rs0\'\,\ members:\[\'mongo-vm1.mongonet:27017\'\,\].map\(\(h\,i\)=\>\(\{_id:i\,\ host:h\}\)\)\}\) 
+docker exec mongo-vm1 mongosh mongodb://mongo-vm1.mongonet:27017/\?replicaSet=rs0 --quiet --eval $'\n  const have = rs.conf().members.map(m => m.host);\n  [\'mongo-vm1.mongonet:27017\',].filter(h => !have.includes(h)).forEach(h => { printjson(rs.add(h)) });' 
+
+# [16:36:12] 03-install-mongodb.sh: Wait for a primary and healthy members
+docker exec mongo-vm1 mongosh mongodb://mongo-vm1.mongonet:27017/\?replicaSet=rs0 --quiet --eval $'\n  for (let i = 0; i < 60; i++) {\n    const m = rs.status().members;\n    if (m.every(x => [\'PRIMARY\',\'SECONDARY\'].includes(x.stateStr)) && m.some(x => x.stateStr === \'PRIMARY\')) {\n      m.forEach(x => print(x.name + \'  \' + x.stateStr)); print(\'version \' + db.version()); quit(0);\n    }\n    sleep(2000);\n  }\n  quit(1);' 
+
+# [16:36:18] 03-install-mongodb.sh: mongo-vm1: mongodb-org already installed
+
+# [16:36:18] 03-install-mongodb.sh: mongo-vm1: configure and start mongod
+docker exec mongo-vm1 install -d -o mongodb -g mongodb -m 750 /data/db 
+docker exec mongo-vm1 systemctl enable mongod 
+docker exec mongo-vm1 systemctl start mongod 
+
+# [16:36:18] 03-install-mongodb.sh: Replica set rs0
+docker exec mongo-vm1 mongosh mongodb://mongo-vm1.mongonet:27017/\?replicaSet=rs0 --quiet --eval $'\n  const have = rs.conf().members.map(m => m.host);\n  [\'mongo-vm1.mongonet:27017\',].filter(h => !have.includes(h)).forEach(h => { printjson(rs.add(h)) });' 
+
+# [16:36:19] 03-install-mongodb.sh: Wait for a primary and healthy members
+docker exec mongo-vm1 mongosh mongodb://mongo-vm1.mongonet:27017/\?replicaSet=rs0 --quiet --eval $'\n  for (let i = 0; i < 60; i++) {\n    const m = rs.status().members;\n    if (m.every(x => [\'PRIMARY\',\'SECONDARY\'].includes(x.stateStr)) && m.some(x => x.stateStr === \'PRIMARY\')) {\n      m.forEach(x => print(x.name + \'  \' + x.stateStr)); print(\'version \' + db.version()); quit(0);\n    }\n    sleep(2000);\n  }\n  quit(1);' 
+
+# [16:36:20] verify: docker restart mongo-vm1, then insert/read/drop a test document
+docker restart mongo-vm1
+
+# [16:47:06] check installed tools
+docker exec mongo-vm1 (command -v tools; mongostat)
+docker exec mongo-vm1 mongosh (rs.status, serverStatus().repl)

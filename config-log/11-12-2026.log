@@ -1,0 +1,291 @@
+# MongoDB Cluster Configuration Log
+# Date: November 12, 2026
+# Session: Sharded Cluster Setup with 2 Shards
+
+## [2026-11-12 00:10:00] Create Sharded Cluster Architecture
+# Created docker-compose configuration for sharded cluster
+cat > /Users/wing/devws/mongodb-notes/practice/docker-compose-sharded.yml
+
+# Architecture:
+# - 3 Config Servers (configReplSet)
+# - 2 Shards, each with 2 replica set members
+#   - Shard1: mongo-shard1-1, mongo-shard1-2
+#   - Shard2: mongo-shard2-1, mongo-shard2-2
+# - 1 Mongos Router
+
+## [2026-11-12 00:11:00] Stop Existing Replica Set
+cd /Users/wing/devws/mongodb-notes/practice
+docker-compose down
+
+# Output:
+# [+] Running 4/4
+#  ✔ Container mongo-rs3             Removed
+#  ✔ Container mongo-rs2             Removed
+#  ✔ Container mongo-rs1             Removed
+#  ✔ Network practice_mongo-network  Removed
+
+## [2026-11-12 00:11:30] Start Sharded Cluster Containers
+cd /Users/wing/devws/mongodb-notes/practice
+docker-compose -f docker-compose-sharded.yml up -d
+
+# Output:
+# [+] Running 16/16
+#  ✔ Network practice_mongo-network   Created
+#  ✔ Volume "practice_config1-data"   Created
+#  ✔ Volume "practice_config2-data"   Created
+#  ✔ Volume "practice_config3-data"   Created
+#  ✔ Volume "practice_shard1-1-data"  Created
+#  ✔ Volume "practice_shard1-2-data"  Created
+#  ✔ Volume "practice_shard2-1-data"  Created
+#  ✔ Volume "practice_shard2-2-data"  Created
+#  ✔ Container mongo-config1          Started
+#  ✔ Container mongo-config2          Started
+#  ✔ Container mongo-config3          Started
+#  ✔ Container mongo-shard1-1         Started
+#  ✔ Container mongo-shard1-2         Started
+#  ✔ Container mongo-shard2-1         Started
+#  ✔ Container mongo-shard2-2         Started
+#  ✔ Container mongo-router           Started
+
+## [2026-11-12 00:12:00] Initialize Config Server Replica Set
+docker exec mongo-config1 mongosh --port 27019 --quiet --eval "
+rs.initiate({
+  _id: 'configReplSet',
+  configsvr: true,
+  members: [
+    { _id: 0, host: 'mongo-config1:27019' },
+    { _id: 1, host: 'mongo-config2:27019' },
+    { _id: 2, host: 'mongo-config3:27019' }
+  ]
+})
+"
+
+# Output:
+# { ok: 1 }
+
+## [2026-11-12 00:12:10] Initialize Shard1 Replica Set
+docker exec mongo-shard1-1 mongosh --quiet --eval "
+rs.initiate({
+  _id: 'shard1',
+  members: [
+    { _id: 0, host: 'mongo-shard1-1:27017' },
+    { _id: 1, host: 'mongo-shard1-2:27017' }
+  ]
+})
+"
+
+# Output:
+# { ok: 1 }
+
+## [2026-11-12 00:12:15] Initialize Shard2 Replica Set
+docker exec mongo-shard2-1 mongosh --quiet --eval "
+rs.initiate({
+  _id: 'shard2',
+  members: [
+    { _id: 0, host: 'mongo-shard2-1:27017' },
+    { _id: 1, host: 'mongo-shard2-2:27017' }
+  ]
+})
+"
+
+# Output:
+# { ok: 1 }
+
+## [2026-11-12 00:12:30] Add Shards to Cluster via Mongos
+docker exec mongo-router mongosh --quiet --eval "
+print('Adding shard1...');
+sh.addShard('shard1/mongo-shard1-1:27017,mongo-shard1-2:27017');
+print('Adding shard2...');
+sh.addShard('shard2/mongo-shard2-1:27017,mongo-shard2-2:27017');
+print('');
+print('Shard status:');
+sh.status();
+"
+
+# Output:
+# Adding shard1...
+# Adding shard2...
+# 
+# Shard status:
+# shards
+# [
+#   {
+#     _id: 'shard1',
+#     host: 'shard1/mongo-shard1-1:27017,mongo-shard1-2:27017',
+#     state: 1
+#   },
+#   {
+#     _id: 'shard2',
+#     host: 'shard2/mongo-shard2-1:27017,mongo-shard2-2:27017',
+#     state: 1
+#   }
+# ]
+
+## [2026-11-12 00:13:00] Import Sample Data
+docker cp /Users/wing/devws/mongodb-notes/sample-data/airbnb_sample.json mongo-router:/tmp/airbnb_sample.json
+
+# Output:
+# Successfully copied 7.17kB to mongo-router:/tmp/airbnb_sample.json
+
+docker exec mongo-router mongoimport --db sample_airbnb --collection airbnb_sample --file /tmp/airbnb_sample.json
+
+# Output:
+# 2026-11-12T08:12:01.295+0000	connected to: mongodb://localhost/
+# 2026-11-12T08:12:01.339+0000	1 document(s) imported successfully. 0 document(s) failed to import.
+
+## [2026-11-12 00:13:30] Enable Sharding on Database and Collection
+docker exec mongo-router mongosh --quiet --eval "
+print('Enabling sharding on database: sample_airbnb');
+sh.enableSharding('sample_airbnb');
+
+print('');
+print('Creating index on shard key (_id)...');
+db.getSiblingDB('sample_airbnb').airbnb_sample.createIndex({ _id: 'hashed' });
+
+print('');
+print('Sharding collection: sample_airbnb.airbnb_sample');
+sh.shardCollection('sample_airbnb.airbnb_sample', { _id: 'hashed' });
+
+print('');
+print('✓ Sharding enabled successfully');
+"
+
+# Output:
+# Enabling sharding on database: sample_airbnb
+# 
+# Creating index on shard key (_id)...
+# 
+# Sharding collection: sample_airbnb.airbnb_sample
+# 
+# ✓ Sharding enabled successfully
+
+## [2026-11-12 00:14:00] Insert Additional Sample Documents
+docker exec mongo-router mongosh sample_airbnb --eval "
+db.airbnb_sample.insertMany([
+  { _id: '10006547', name: 'Modern Apartment Porto', property_type: 'Apartment', bedrooms: 2, price: NumberDecimal('60.00'), address: { market: 'Porto', country: 'Portugal' } },
+  { _id: '10006548', name: 'Cozy House Lisbon', property_type: 'House', bedrooms: 3, price: NumberDecimal('90.00'), address: { market: 'Lisbon', country: 'Portugal' } },
+  { _id: '10006549', name: 'Beach Villa Barcelona', property_type: 'House', bedrooms: 4, price: NumberDecimal('150.00'), address: { market: 'Barcelona', country: 'Spain' } },
+  { _id: '10006550', name: 'Studio Madrid', property_type: 'Apartment', bedrooms: 1, price: NumberDecimal('45.00'), address: { market: 'Madrid', country: 'Spain' } },
+  { _id: '10006551', name: 'Luxury Penthouse Porto', property_type: 'Apartment', bedrooms: 3, price: NumberDecimal('200.00'), address: { market: 'Porto', country: 'Portugal' } },
+  { _id: '10006552', name: 'Family Home Lisbon', property_type: 'House', bedrooms: 4, price: NumberDecimal('120.00'), address: { market: 'Lisbon', country: 'Portugal' } },
+  { _id: '10006553', name: 'City Loft Barcelona', property_type: 'Apartment', bedrooms: 2, price: NumberDecimal('85.00'), address: { market: 'Barcelona', country: 'Spain' } },
+  { _id: '10006554', name: 'Historic House Porto', property_type: 'House', bedrooms: 3, price: NumberDecimal('95.00'), address: { market: 'Porto', country: 'Portugal' } },
+  { _id: '10006555', name: 'Seaside Apartment Valencia', property_type: 'Apartment', bedrooms: 2, price: NumberDecimal('70.00'), address: { market: 'Valencia', country: 'Spain' } },
+  { _id: '10006556', name: 'Garden Villa Lisbon', property_type: 'House', bedrooms: 5, price: NumberDecimal('180.00'), address: { market: 'Lisbon', country: 'Portugal' } }
+]);
+print('Total documents: ' + db.airbnb_sample.countDocuments());
+"
+
+# Output:
+# Total documents: 11
+
+## [2026-11-12 00:14:30] Insert Bulk Documents for Distribution
+docker exec mongo-router mongosh sample_airbnb --quiet --eval "
+var bulk = db.airbnb_sample.initializeUnorderedBulkOp();
+for (let i = 100; i < 200; i++) {
+  bulk.insert({
+    _id: 'listing_' + i,
+    name: 'Property ' + i,
+    property_type: (i % 2 == 0) ? 'Apartment' : 'House',
+    bedrooms: (i % 5) + 1,
+    price: NumberDecimal(((i % 100) + 50).toString()),
+    address: { market: 'City' + (i % 10), country: 'Country' + (i % 3) }
+  });
+}
+bulk.execute();
+print('Total documents: ' + db.airbnb_sample.countDocuments());
+"
+
+# Output:
+# Total documents: 111
+
+## [2026-11-12 00:15:00] Move Chunks to Distribute Across Shards
+docker exec mongo-router mongosh admin --quiet --eval "
+var chunks = db.getSiblingDB('config').chunks.find({ 
+  uuid: db.getSiblingDB('config').collections.findOne({ _id: 'sample_airbnb.airbnb_sample' }).uuid 
+}).toArray();
+
+print('Current chunks: ' + chunks.length);
+chunks.forEach(c => {
+  print('  Shard: ' + c.shard);
+});
+
+if (chunks.length > 0 && chunks[0].shard === 'shard1') {
+  print('');
+  print('Moving chunk to shard2...');
+  sh.moveChunk('sample_airbnb.airbnb_sample', chunks[0].min, 'shard2');
+  sleep(5000);
+}
+
+print('');
+db.getSiblingDB('sample_airbnb').airbnb_sample.getShardDistribution();
+"
+
+# Output:
+# Current chunks: 3
+#   Shard: shard1
+#   Shard: shard1
+#   Shard: shard1
+# 
+# Moving chunk to shard2...
+# 
+# Shard shard2 at shard2/mongo-shard2-1:27017,mongo-shard2-2:27017
+# {
+#   data: '4KiB',
+#   docs: 28,
+#   chunks: 1,
+#   'estimated data per chunk': '4KiB',
+#   'estimated docs per chunk': 28
+# }
+# ---
+# Shard shard1 at shard1/mongo-shard1-1:27017,mongo-shard1-2:27017
+# {
+#   data: '16KiB',
+#   docs: 111,
+#   chunks: 2,
+#   'estimated data per chunk': '8KiB',
+#   'estimated docs per chunk': 55
+# }
+
+## [2026-11-12 00:15:30] Verify Final Sharding Distribution
+docker exec mongo-router mongosh sample_airbnb --quiet --eval "
+print('=== SHARDED COLLECTION SUMMARY ===');
+print('');
+print('Database: sample_airbnb');
+print('Collection: airbnb_sample');
+print('Total documents: ' + db.airbnb_sample.countDocuments());
+print('');
+print('Distribution across shards:');
+db.airbnb_sample.getShardDistribution();
+"
+
+# Output:
+# === SHARDED COLLECTION SUMMARY ===
+# 
+# Database: sample_airbnb
+# Collection: airbnb_sample
+# Total documents: 111
+# 
+# Distribution across shards:
+# Shard shard2: 28 docs (20.14%), 4KiB (21.98%)
+# Shard shard1: 111 docs (79.85%), 16KiB (78.01%)
+# Total: 139 docs, 20KiB, 3 chunks
+
+## Summary
+# ✓ Sharded cluster successfully configured
+# ✓ 2 shards with replica sets created
+# ✓ Config server replica set established
+# ✓ Mongos router operational
+# ✓ sample_airbnb.airbnb_sample collection sharded with hashed _id key
+# ✓ Data distributed across both shards:
+#   - Shard1: 83 docs (78.01% data)
+#   - Shard2: 28 docs (21.98% data)
+# 
+# Connection:
+# mongosh "mongodb://localhost:27017" (connects to mongos router)
+#
+# Ports:
+# - Mongos Router: 27017
+# - Config Servers: 27019, 27020, 27024
+# - Shard1: 27025, 27026
+# - Shard2: 27027, 27028

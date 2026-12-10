@@ -1,0 +1,226 @@
+# ERROR: Docker is not running (try: open -a Docker).
+# ERROR: mongo-vm9 is not running. Run ./01-create-vm.sh first.
+# ERROR: Docker is not running (try: open -a Docker).
+
+# [15:24:18] Docker Desktop was stopped; started it
+open -a Docker
+
+# [15:24:19] 01-create-vm.sh: Build image mongo-vm:ubuntu2204
+docker build -t mongo-vm:ubuntu2204 -   # Dockerfile is inline in 01-create-vm.sh
+
+# [15:24:20] 01-create-vm.sh: Create network mongonet (if missing)
+
+# [15:24:20] 01-create-vm.sh: Run mongo-vm9 (2 CPUs, 3g RAM)
+docker run -d --name mongo-vm9 --hostname mongo-vm9.mongonet --network mongonet --network-alias mongo-vm9.mongonet --privileged --tmpfs /run --tmpfs /run/lock --cpus 2 --memory 3g --ulimit nofile=64000:64000 --ulimit nproc=64000:64000 -p 127.0.0.1:28117:27017 -v mongo-vm9-data:/data --restart unless-stopped mongo-vm:ubuntu2204 
+
+# [15:24:20] 01-create-vm.sh: Wait for systemd to boot
+
+# [15:24:23] 02-prepare-vm.sh: Install MongoDB runtime dependencies
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libcurl4 openssl liblzma5 libgssapi-krb5-2 libwrap0 libldap-2.5-0 libsasl2-2 libsasl2-modules libsasl2-modules-gssapi-mit procps jq 
+
+# [15:24:38] 02-prepare-vm.sh: Create mongodb user and /data
+docker exec mongo-vm9 bash -c id\ mongodb\ \>/dev/null\ 2\>\&1\ \|\|\ useradd\ --system\ --user-group\ --no-create-home\ --shell\ /usr/sbin/nologin\ mongodb 
+docker exec mongo-vm9 install -d -o mongodb -g mongodb -m 750 /data 
+
+# [15:24:38] 02-prepare-vm.sh: Raise systemd service limits
+docker exec mongo-vm9 bash -c mkdir\ -p\ /etc/systemd/system.conf.d\ \&\&\ printf\ \"\[Manager\]\\nDefaultLimitNOFILE=64000\\nDefaultLimitNPROC=64000\\n\"\ \>\ /etc/systemd/system.conf.d/mongodb.conf\ \&\&\ systemctl\ daemon-reexec 
+
+# [15:24:38] 02-prepare-vm.sh: Verify
+docker exec mongo-vm9 hostname -f 
+docker exec mongo-vm9 getent hosts mongo-vm9.mongonet 
+docker exec mongo-vm9 bash -c echo\ \"nofile=\$\(ulimit\ -n\)\ nproc=\$\(ulimit\ -u\)\" 
+docker exec mongo-vm9 bash -c echo\ \"max_map_count=\$\(cat\ /proc/sys/vm/max_map_count\)\ THP=\$\(cat\ /sys/kernel/mm/transparent_hugepage/enabled\)\" 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://cloud.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://cloud.mongodb.com 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://api-agents.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://api-agents.mongodb.com 
+
+# [15:24:40] 03-5-mlaunch-cluster.sh: mongo-vm9: install mongodb-org 8.0
+docker exec mongo-vm9 curl -fsSL -o /usr/share/keyrings/mongodb-server-8.0.asc https://www.mongodb.org/static/pgp/server-8.0.asc 
+docker exec mongo-vm9 bash -c echo\ \'deb\ \[\ arch=arm64\ signed-by=/usr/share/keyrings/mongodb-server-8.0.asc\ \]\ https://repo.mongodb.org/apt/ubuntu\ jammy/mongodb-org/8.0\ multiverse\'\ \>\ /etc/apt/sources.list.d/mongodb-org-8.0.list 
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mongodb-org 
+
+# [15:25:01] 03-5-mlaunch-cluster.sh: Install mtools (mlaunch)
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip 
+docker exec mongo-vm9 python3 -m venv /opt/mtools 
+docker exec mongo-vm9 /opt/mtools/bin/pip install --quiet mtools\[mlaunch\] 
+
+# [15:25:29] 03-5-mlaunch-cluster.sh: mlaunch init (sharded)
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch init --sharded 2 --replicaset --nodes 3 --config 1 --mongos 1 --dir /data/mlaunch --port 27017 --wiredTigerCacheSizeGB 0.25 --bind_ip_all 
+
+# [15:25:50] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:25:58] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:25:58] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:26:15] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:26:15] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:26:25] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+# ERROR: mongo-vm9 runs an mlaunch cluster. Run ./00-cleanup.sh mongo-vm9 and start over.
+
+# [15:26:39] 00-cleanup.sh: Remove mongo-vm9
+docker rm -f mongo-vm9 
+docker volume rm mongo-vm9-data 
+
+# [15:26:39] 00-cleanup.sh: Remove mongo-vm9
+
+# [15:26:45] 01-create-vm.sh: Build image mongo-vm:ubuntu2204
+docker build -t mongo-vm:ubuntu2204 -   # Dockerfile is inline in 01-create-vm.sh
+
+# [15:26:46] 01-create-vm.sh: Create network mongonet (if missing)
+
+# [15:26:46] 01-create-vm.sh: Run mongo-vm9 (2 CPUs, 3g RAM)
+docker run -d --name mongo-vm9 --hostname mongo-vm9.mongonet --network mongonet --network-alias mongo-vm9.mongonet --privileged --tmpfs /run --tmpfs /run/lock --cpus 2 --memory 3g --ulimit nofile=64000:64000 --ulimit nproc=64000:64000 -p 127.0.0.1:28117:27017 -v mongo-vm9-data:/data --restart unless-stopped mongo-vm:ubuntu2204 
+
+# [15:26:46] 01-create-vm.sh: Wait for systemd to boot
+
+# [15:26:48] 02-prepare-vm.sh: Install MongoDB runtime dependencies
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libcurl4 openssl liblzma5 libgssapi-krb5-2 libwrap0 libldap-2.5-0 libsasl2-2 libsasl2-modules libsasl2-modules-gssapi-mit procps jq 
+
+# [15:26:57] 02-prepare-vm.sh: Create mongodb user and /data
+docker exec mongo-vm9 bash -c id\ mongodb\ \>/dev/null\ 2\>\&1\ \|\|\ useradd\ --system\ --user-group\ --no-create-home\ --shell\ /usr/sbin/nologin\ mongodb 
+docker exec mongo-vm9 install -d -o mongodb -g mongodb -m 750 /data 
+
+# [15:26:57] 02-prepare-vm.sh: Raise systemd service limits
+docker exec mongo-vm9 bash -c mkdir\ -p\ /etc/systemd/system.conf.d\ \&\&\ printf\ \"\[Manager\]\\nDefaultLimitNOFILE=64000\\nDefaultLimitNPROC=64000\\n\"\ \>\ /etc/systemd/system.conf.d/mongodb.conf\ \&\&\ systemctl\ daemon-reexec 
+
+# [15:26:57] 02-prepare-vm.sh: Verify
+docker exec mongo-vm9 hostname -f 
+docker exec mongo-vm9 getent hosts mongo-vm9.mongonet 
+docker exec mongo-vm9 bash -c echo\ \"nofile=\$\(ulimit\ -n\)\ nproc=\$\(ulimit\ -u\)\" 
+docker exec mongo-vm9 bash -c echo\ \"max_map_count=\$\(cat\ /proc/sys/vm/max_map_count\)\ THP=\$\(cat\ /sys/kernel/mm/transparent_hugepage/enabled\)\" 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://cloud.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://cloud.mongodb.com 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://api-agents.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://api-agents.mongodb.com 
+
+# [15:26:58] 03-5-mlaunch-cluster.sh: mongo-vm9: install mongodb-org 8.0
+docker exec mongo-vm9 curl -fsSL -o /usr/share/keyrings/mongodb-server-8.0.asc https://www.mongodb.org/static/pgp/server-8.0.asc 
+docker exec mongo-vm9 bash -c echo\ \'deb\ \[\ arch=arm64\ signed-by=/usr/share/keyrings/mongodb-server-8.0.asc\ \]\ https://repo.mongodb.org/apt/ubuntu\ jammy/mongodb-org/8.0\ multiverse\'\ \>\ /etc/apt/sources.list.d/mongodb-org-8.0.list 
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mongodb-org 
+
+# [15:27:15] 03-5-mlaunch-cluster.sh: Install mtools (mlaunch)
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip 
+docker exec mongo-vm9 python3 -m venv /opt/mtools 
+docker exec mongo-vm9 /opt/mtools/bin/pip install --quiet mtools\[mlaunch\] 
+
+# [15:27:40] 03-5-mlaunch-cluster.sh: mlaunch init (sharded)
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch init --sharded 2 --replicaset --nodes 3 --config 1 --mongos 1 --dir /data/mlaunch --port 27017 --wiredTigerCacheSizeGB 0.25 --bind_ip_all 
+
+# [15:28:03] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:28:04] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:28:04] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:28:12] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:28:12] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:28:13] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:28:15] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:28:15] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+# ERROR: mlaunch start failed.
+
+# [15:28:18] 00-cleanup.sh: Remove mongo-vm9
+docker rm -f mongo-vm9 
+docker volume rm mongo-vm9-data 
+
+# [15:28:22] 01-create-vm.sh: Build image mongo-vm:ubuntu2204
+docker build -t mongo-vm:ubuntu2204 -   # Dockerfile is inline in 01-create-vm.sh
+
+# [15:28:22] 01-create-vm.sh: Create network mongonet (if missing)
+
+# [15:28:22] 01-create-vm.sh: Run mongo-vm9 (2 CPUs, 3g RAM)
+docker run -d --name mongo-vm9 --hostname mongo-vm9.mongonet --network mongonet --network-alias mongo-vm9.mongonet --privileged --tmpfs /run --tmpfs /run/lock --cpus 2 --memory 3g --ulimit nofile=64000:64000 --ulimit nproc=64000:64000 -p 127.0.0.1:28117:27017 -v mongo-vm9-data:/data --restart unless-stopped mongo-vm:ubuntu2204 
+
+# [15:28:23] 01-create-vm.sh: Wait for systemd to boot
+
+# [15:28:25] 02-prepare-vm.sh: Install MongoDB runtime dependencies
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libcurl4 openssl liblzma5 libgssapi-krb5-2 libwrap0 libldap-2.5-0 libsasl2-2 libsasl2-modules libsasl2-modules-gssapi-mit procps jq 
+
+# [15:28:36] 02-prepare-vm.sh: Create mongodb user and /data
+docker exec mongo-vm9 bash -c id\ mongodb\ \>/dev/null\ 2\>\&1\ \|\|\ useradd\ --system\ --user-group\ --no-create-home\ --shell\ /usr/sbin/nologin\ mongodb 
+docker exec mongo-vm9 install -d -o mongodb -g mongodb -m 750 /data 
+
+# [15:28:36] 02-prepare-vm.sh: Raise systemd service limits
+docker exec mongo-vm9 bash -c mkdir\ -p\ /etc/systemd/system.conf.d\ \&\&\ printf\ \"\[Manager\]\\nDefaultLimitNOFILE=64000\\nDefaultLimitNPROC=64000\\n\"\ \>\ /etc/systemd/system.conf.d/mongodb.conf\ \&\&\ systemctl\ daemon-reexec 
+
+# [15:28:36] 02-prepare-vm.sh: Verify
+docker exec mongo-vm9 hostname -f 
+docker exec mongo-vm9 getent hosts mongo-vm9.mongonet 
+docker exec mongo-vm9 bash -c echo\ \"nofile=\$\(ulimit\ -n\)\ nproc=\$\(ulimit\ -u\)\" 
+docker exec mongo-vm9 bash -c echo\ \"max_map_count=\$\(cat\ /proc/sys/vm/max_map_count\)\ THP=\$\(cat\ /sys/kernel/mm/transparent_hugepage/enabled\)\" 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://cloud.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://cloud.mongodb.com 
+docker exec mongo-vm9 curl -s -o /dev/null -w https://api-agents.mongodb.com\ -\>\ HTTP\ %\{http_code\}\\n https://api-agents.mongodb.com 
+
+# [15:28:37] 03-5-mlaunch-cluster.sh: mongo-vm9: install mongodb-org 8.0
+docker exec mongo-vm9 curl -fsSL -o /usr/share/keyrings/mongodb-server-8.0.asc https://www.mongodb.org/static/pgp/server-8.0.asc 
+docker exec mongo-vm9 bash -c echo\ \'deb\ \[\ arch=arm64\ signed-by=/usr/share/keyrings/mongodb-server-8.0.asc\ \]\ https://repo.mongodb.org/apt/ubuntu\ jammy/mongodb-org/8.0\ multiverse\'\ \>\ /etc/apt/sources.list.d/mongodb-org-8.0.list 
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mongodb-org 
+
+# [15:28:54] 03-5-mlaunch-cluster.sh: Install mtools (mlaunch)
+docker exec mongo-vm9 apt-get update -qq 
+docker exec mongo-vm9 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip 
+docker exec mongo-vm9 python3 -m venv /opt/mtools 
+docker exec mongo-vm9 /opt/mtools/bin/pip install --quiet mtools\[mlaunch\] 
+
+# [15:29:21] 03-5-mlaunch-cluster.sh: mlaunch init (sharded)
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch init --sharded 2 --replicaset --nodes 3 --config 1 --mongos 1 --dir /data/mlaunch --port 27017 --wiredTigerCacheSizeGB 0.25 --bind_ip_all 
+
+# [15:29:42] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:29:44] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:29:44] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+# ERROR: mlaunch start failed.
+
+# [15:30:00] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:30:00] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:30:04] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:30:13] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:30:13] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:30:40] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:30:40] 03-5-mlaunch-cluster.sh: mongo-vm9: mongodb-org already installed
+
+# [15:30:41] 03-5-mlaunch-cluster.sh: Cluster already exists in /data/mlaunch; starting anything that is stopped
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch start --dir /data/mlaunch 
+
+# [15:30:41] 03-5-mlaunch-cluster.sh: Cluster processes
+docker exec mongo-vm9 runuser -u mongodb -- /opt/mtools/bin/mlaunch list --dir /data/mlaunch 
+
+# [15:30:43] 00-cleanup.sh: Remove mongo-vm9
+docker rm -f mongo-vm9 
+docker volume rm mongo-vm9-data 

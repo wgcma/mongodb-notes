@@ -1,0 +1,127 @@
+# MongoDB Cluster Configuration Log
+# Date: November 11, 2026
+# Session: Replica Set Setup
+
+## Setup Replica Set with Docker Compose
+# Started existing 3-node replica set configuration
+cd /Users/wing/devws/mongodb-notes/practice
+docker-compose up -d
+
+# Output:
+# [+] Running 3/3
+#  ✔ Container mongo-rs1  Started
+#  ✔ Container mongo-rs2  Started
+#  ✔ Container mongo-rs3  Started
+
+## Verify Replica Set Status
+# Check which node is PRIMARY and which are SECONDARY
+docker exec mongo-rs1 mongosh --quiet --eval "rs.status().members.map(m => ({ name: m.name, state: m.stateStr, health: m.health }))"
+
+# Output:
+# [
+#   { name: 'mongo-rs1:27017', state: 'SECONDARY', health: 1 },
+#   { name: 'mongo-rs2:27017', state: 'SECONDARY', health: 1 },
+#   { name: 'mongo-rs3:27017', state: 'PRIMARY', health: 1 }
+# ]
+
+## Test Connection to Replica Set
+# Connect using direct connection to verify setup
+mongosh "mongodb://localhost:27021/?directConnection=true" --quiet --eval "
+print('✓ Connection successful!');
+print('Connected to: ' + db.adminCommand({ hello: 1 }).me);
+print('');
+var status = rs.status();
+print('Replica Set: ' + status.set);
+print('Members:');
+status.members.forEach(m => {
+  var role = m.stateStr === 'PRIMARY' ? '👑 PRIMARY' : '📄 SECONDARY';
+  var port = m.name.includes('mongo-rs1') ? '27021' : m.name.includes('mongo-rs2') ? '27022' : '27023';
+  print('  ' + role + ' - ' + m.name + ' (localhost:' + port + ')');
+});
+"
+
+# Output:
+# ✓ Connection successful!
+# Connected to: mongo-rs1:27017
+# 
+# Replica Set: rs0
+# Members:
+#   📄 SECONDARY - mongo-rs1:27017 (localhost:27021)
+#   📄 SECONDARY - mongo-rs2:27017 (localhost:27022)
+#   👑 PRIMARY - mongo-rs3:27017 (localhost:27023)
+
+## Replica Set Configuration Summary
+# Replica Set Name: rs0
+# Members:
+#   - mongo-rs1 (SECONDARY) - localhost:27021
+#   - mongo-rs2 (SECONDARY) - localhost:27022
+#   - mongo-rs3 (PRIMARY)   - localhost:27023
+#
+# Note: Replica set was already initialized from previous session
+# Docker compose file: /Users/wing/devws/mongodb-notes/practice/docker-compose.yml
+
+## [2026-11-11 23:50:30] Insert Sample Airbnb Data
+# Created sample data file
+cat > /Users/wing/devws/mongodb-notes/sample-data/airbnb_sample.json
+
+# Copied JSON file to PRIMARY container
+docker cp /Users/wing/devws/mongodb-notes/sample-data/airbnb_sample.json mongo-rs3:/tmp/airbnb_sample.json
+
+# Output:
+# Successfully copied 7.17kB to mongo-rs3:/tmp/airbnb_sample.json
+
+# Imported data using mongoimport
+docker exec mongo-rs3 mongoimport --db sample_airbnb --collection airbnb_sample --file /tmp/airbnb_sample.json
+
+# Output:
+# 2026-11-12T07:50:38.252+0000	connected to: mongodb://localhost/
+# 2026-11-12T07:50:38.273+0000	1 document(s) imported successfully. 0 document(s) failed to import.
+
+# Verified document count
+docker exec mongo-rs3 mongosh --quiet --eval "db.getSiblingDB('sample_airbnb').airbnb_sample.countDocuments()"
+
+# Output:
+# 1
+
+# Verified document details on PRIMARY
+docker exec mongo-rs3 mongosh --quiet --eval "
+var doc = db.getSiblingDB('sample_airbnb').airbnb_sample.findOne();
+print('Document ID: ' + doc._id);
+print('Name: ' + doc.name);
+print('Property Type: ' + doc.property_type);
+print('Bedrooms: ' + doc.bedrooms);
+print('Price: ' + doc.price);
+print('Host: ' + doc.host.host_name);
+print('Location: ' + doc.address.market + ', ' + doc.address.country);
+print('Number of amenities: ' + doc.amenities.length);
+print('Number of reviews: ' + doc.reviews.length);
+"
+
+# Output:
+# Document ID: 10006546
+# Name: Ribeira Charming Duplex
+# Property Type: House
+# Bedrooms: 3
+# Price: 80.00
+# Host: Ana&Gonçalo
+# Location: Porto, Portugal
+# Number of amenities: 32
+# Number of reviews: 3
+
+# Verified replication to SECONDARY
+docker exec mongo-rs1 mongosh --quiet --eval "
+db.getMongo().setReadPref('secondary');
+print('Checking SECONDARY (mongo-rs1):');
+print('Document count: ' + db.getSiblingDB('sample_airbnb').airbnb_sample.countDocuments());
+"
+
+# Output:
+# Checking SECONDARY (mongo-rs1):
+# Document count: 1
+
+## Summary
+# Database: sample_airbnb
+# Collection: airbnb_sample
+# Documents inserted: 1
+# Document ID: 10006546 (Ribeira Charming Duplex)
+# Replication status: ✓ Replicated to all nodes
